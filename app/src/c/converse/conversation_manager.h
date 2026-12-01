@@ -34,6 +34,7 @@ void conversation_manager_add_input(ConversationManager* manager, const char* in
 void conversation_manager_add_input_with_display(ConversationManager* manager, const char* input, const char* display_text);
 void conversation_manager_add_action(ConversationManager* manager, ConversationAction* action);
 void conversation_manager_add_widget(ConversationManager* manager, ConversationWidget* widget);
+void conversation_manager_add_error(ConversationManager* manager, const char* error_text);
 Conversation* conversation_manager_get_conversation(ConversationManager* manager);
 
 #endif

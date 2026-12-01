@@ -18,41 +18,48 @@
 #include <pebble.h>
 
 void format_time(char *buffer, size_t size, struct tm *time) {
+  if (!buffer || size == 0 || !time) {
+    return;
+  }
   if (clock_is_24h_style()) {
     strftime(buffer, size, "%H:%M", time);
   } else if (time->tm_hour > 0 && time->tm_hour < 10) {
-    snprintf(buffer, size, "%d", time->tm_hour);
-    strftime(buffer + 1, size - 1, ":%M", time);
+    snprintf(buffer, size, "%d:%02d", time->tm_hour, time->tm_min);
   } else if (time->tm_hour > 12 && time->tm_hour < 22) {
-    snprintf(buffer, 2, "%d", time->tm_hour - 12);
-    strftime(buffer + 1, size - 1, ":%M", time);
+    snprintf(buffer, size, "%d:%02d", time->tm_hour - 12, time->tm_min);
   } else {
     strftime(buffer, size, "%I:%M", time);
   }
 }
 
 void format_time_ampm(char *buffer, size_t size, struct tm *time) {
+  if (!buffer || size == 0 || !time) {
+    return;
+  }
   format_time(buffer, size, time);
   if (!clock_is_24h_style()) {
     size_t length = strlen(buffer);
-    strftime(buffer + length, size - length, " %p", time);
+    if (length < size) {
+      strftime(buffer + length, size - length, " %p", time);
+    }
   }
 }
 
 void format_datetime(char *buffer, size_t size, time_t time) {
+  if (!buffer || size == 0) {
+    return;
+  }
   struct tm *timeinfo = localtime(&time);
-  char* time_pointer = buffer;
-  if (time < time_start_of_today() + 24*60*60) {
-    strncpy(buffer, "Today, ", size);
-  } else if (time < time_start_of_today() + 48*60*60) {
-    strncpy(buffer, "Tomorrow, ", size);
+  time_t today = time_start_of_today();
+  if (time >= today && time < today + 24*60*60) {
+    snprintf(buffer, size, "Today, ");
+  } else if (time >= today + 24*60*60 && time < today + 48*60*60) {
+    snprintf(buffer, size, "Tomorrow, ");
   } else {
     strftime(buffer, size, "%a, %b %d, ", timeinfo);
   }
-  time_pointer += strlen(buffer);
-  // buffer is a char* parameter, so sizeof(buffer) is the pointer size,
-  // not the caller's buffer size; using it here underflowed the remaining
-  // size to a huge value and made the write below effectively unbounded.
-  size_t remaining_buffer = size - (time_pointer - buffer);
-  format_time_ampm(time_pointer, remaining_buffer, timeinfo);
+  size_t len = strlen(buffer);
+  if (len < size) {
+    format_time_ampm(buffer + len, size - len, timeinfo);
+  }
 }

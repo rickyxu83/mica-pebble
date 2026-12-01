@@ -137,6 +137,7 @@ static void prv_window_load(Window *window) {
 }
 
 static void prv_window_unload(Window *window) {
+  mica_transition_cancel_for_window(window);
   AlarmWindowData* data = window_get_user_data(window);
   text_layer_destroy(data->title_layer);
   text_layer_destroy(data->time_layer);
@@ -186,6 +187,11 @@ static void prv_stop_vibe(Window *window) {
 }
 
 static void prv_timer_callback(void* ctx) {
+  Window *window = ctx;
+  AlarmWindowData *data = window_get_user_data(window);
+  if (data) {
+    data->timer = NULL;
+  }
   sad_vibe_score_stop();
 }
 
@@ -193,7 +199,10 @@ static void prv_tick_callback(struct tm *tick_time, TimeUnits units_changed, voi
     Window* window = context;
     AlarmWindowData* data = window_get_user_data(window);
     if (data->is_timer) {
-      int difference = time(NULL) - data->time;
+      int difference = (int)(time(NULL) - data->time);
+      if (difference < 0) {
+        difference = 0;
+      }
       int minutes = difference / 60;
       int seconds = difference % 60;
       if (minutes > 59) {
@@ -209,7 +218,11 @@ static void prv_tick_callback(struct tm *tick_time, TimeUnits units_changed, voi
       if (clock_is_24h_style()) {
         snprintf(data->time_content, 20, "%02d:%02d", hours, minutes);
       } else {
-        snprintf(data->time_content, 20, "%d:%02d", hours % 12, minutes);
+        int display_hour = hours % 12;
+        if (display_hour == 0) {
+          display_hour = 12;
+        }
+        snprintf(data->time_content, 20, "%d:%02d", display_hour, minutes);
       }
     }
     text_layer_set_text(data->time_layer, data->time_content);

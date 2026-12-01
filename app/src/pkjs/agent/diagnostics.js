@@ -18,6 +18,11 @@ var STORAGE_KEY = 'mica_diagnostics_events';
 var MAX_EVENTS = 120;
 var MAX_DETAIL_LENGTH = 300;
 
+// In-memory fallback: some WebView environments (notably iOS Pebble app
+// privacy mode) disable localStorage entirely. Keep events in RAM so the
+// settings page can still show them during the same PKJS session.
+var s_memoryEvents = [];
+
 // Collection is opt-in: events are recorded only while the user has the
 // Diagnostics log toggle (DIAGNOSTICS_ENABLED) on in settings. Default off.
 function isEnabled() {
@@ -37,13 +42,18 @@ function loadEvents() {
             return [];
         }
         var parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? parsed : [];
-    } catch (e) {
+        if (Array.isArray(parsed)) {
+            s_memoryEvents = parsed;
+            return parsed;
+        }
         return [];
+    } catch (e) {
+        return s_memoryEvents;
     }
 }
 
 function saveEvents(events) {
+    s_memoryEvents = events;
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(events));
     } catch (e) {
@@ -96,6 +106,7 @@ exports.getEvents = function() {
 };
 
 exports.clear = function() {
+    s_memoryEvents = [];
     try {
         localStorage.removeItem(STORAGE_KEY);
     } catch (e) {
@@ -106,30 +117,49 @@ exports.clear = function() {
 // Plain-text report for the settings page. Events are oldest first; each
 // dictation session is preceded by a separator so the most recent session
 // (at the end) is easy to find and read.
-exports.formatReport = function() {
-    var lines = [];
-    lines.push('Mica diagnostics 诊断日志');
-    lines.push('生成时间 Generated: ' + new Date().toString());
+exports.formatReport = function(maxChars) {
+    var header = [];
+    header.push('Mica diagnostics 诊断日志');
+    header.push('生成时间 Generated: ' + new Date().toString());
     try {
         var packageJson = require('package.json');
         if (packageJson && packageJson.version) {
-            lines.push('应用版本 App version: ' + packageJson.version);
+            header.push('应用版本 App version: ' + packageJson.version);
         }
     } catch (e) {
         // Version is nice to have, not essential.
     }
     var events = loadEvents();
     if (events.length === 0) {
-        lines.push('');
-        lines.push('暂无诊断事件记录。No diagnostics events recorded.');
-        return lines.join('\n');
+        header.push('');
+        header.push('暂无诊断事件记录。No diagnostics events recorded.');
+        return header.join('\n');
     }
-    lines.push('事件 Events: ' + events.length + '（最早在前，最新会话在最后；oldest first, most recent session last）');
+    header.push('事件 Events: ' + events.length + '（最早在前，最新会话在最后；oldest first, most recent session last）');
+    var eventLines = [];
     events.forEach(function(event) {
         if (event.type === 'session_start') {
-            lines.push('--- 新会话 new session ---');
+            eventLines.push('--- 新会话 new session ---');
         }
-        lines.push('[' + formatClock(event.ts) + '] ' + event.type + ': ' + event.detail);
+        eventLines.push('[' + formatClock(event.ts) + '] ' + event.type + ': ' + event.detail);
     });
-    return lines.join('\n');
+    var full = header.concat(eventLines).join('\n');
+    if (maxChars && maxChars > 0 && full.length > maxChars) {
+        // Keep the header plus the most recent tail of event lines so Clay's
+        // data URL stays well below mobile WebView limits.
+        var headerText = header.join('\n') + '\n...(older events truncated)...\n';
+        var budget = Math.max(200, maxChars - headerText.length);
+        var tail = [];
+        var used = 0;
+        for (var i = eventLines.length - 1; i >= 0; i--) {
+            var lineLen = eventLines[i].length + 1;
+            if (used + lineLen > budget && tail.length > 0) {
+                break;
+            }
+            tail.unshift(eventLines[i]);
+            used += lineLen;
+        }
+        return headerText + tail.join('\n');
+    }
+    return full;
 };

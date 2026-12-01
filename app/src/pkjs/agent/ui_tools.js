@@ -85,38 +85,80 @@ exports.execute = function(session, call, callback) {
     return true;
 };
 
+function truncateUtf8Bytes(str, maxBytes) {
+    var s = String(str || '');
+    var bytes = 0;
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+        var code = s.charCodeAt(i);
+        var charBytes;
+        var chunk = s[i];
+        if (code < 0x80) {
+            charBytes = 1;
+        } else if (code < 0x800) {
+            charBytes = 2;
+        } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < s.length) {
+            charBytes = 4;
+            chunk = s.substring(i, i + 2);
+            i++;
+        } else {
+            charBytes = 3;
+        }
+        if (bytes + charBytes > maxBytes) {
+            break;
+        }
+        bytes += charBytes;
+        out += chunk;
+    }
+    return out;
+}
+
 exports.sendClarification = function(session, card) {
     card = card || {};
+    var optionMax = getPickerOptionMaxChars(session && session.promptContext);
     var options = Array.isArray(card.options) ? card.options.slice(0, 4) : [];
     options = options.filter(function(option) {
         return String(option || '').trim().length > 0;
     }).map(function(option) {
-        return shortPickerLabel(option, getPickerOptionMaxChars());
+        return shortPickerLabel(option, optionMax);
     });
     if (options.length < 2) {
         options = ['Yes', 'No'];
     }
+    // Budget UTF-8 bytes to stay safely inside the watch's 1024-byte AppMessage inbox.
     var message = {
         CLARIFY_WIDGET: 1,
-        CLARIFY_QUESTION: String(card.question || 'Which option?').substring(0, 120),
-        CLARIFY_CONTEXT: String(card.context || session.prompt || '').substring(0, 180),
+        CLARIFY_QUESTION: truncateUtf8Bytes(card.question || 'Which option?', 180),
+        CLARIFY_CONTEXT: truncateUtf8Bytes(card.context || (session && session.prompt) || '', 280),
         CLARIFY_OPTION_COUNT: options.length
     };
     for (var i = 0; i < options.length; i++) {
-        message[messageKeys.CLARIFY_OPTION_0 + i] = String(options[i]).substring(0, 64);
+        message[messageKeys.CLARIFY_OPTION_0 + i] = truncateUtf8Bytes(options[i], 96);
     }
     session.enqueue(message);
     session.enqueue({CHAT_DONE: true});
 };
 
-function getPickerOptionMaxChars() {
+function getPickerOptionMaxChars(promptContext) {
+    if (promptContext) {
+        var m = /(?:^|;)opt=(\d+)/.exec(String(promptContext));
+        if (m) {
+            var parsed = parseInt(m[1], 10);
+            if (parsed >= 8 && parsed <= 64) {
+                return parsed;
+            }
+        }
+    }
     var platform = '';
     try {
-        platform = Pebble && Pebble.platform ? Pebble.platform : '';
+        if (typeof Pebble !== 'undefined' && Pebble.getActiveWatchInfo) {
+            var info = Pebble.getActiveWatchInfo();
+            platform = (info && info.platform) || '';
+        }
     } catch (e) {
         platform = '';
     }
-    if (platform === 'emery') {
+    if (platform === 'emery' || platform === 'gabbro') {
         return 28;
     }
     if (platform === 'basalt') {

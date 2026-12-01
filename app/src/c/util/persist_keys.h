@@ -20,7 +20,7 @@
 // These keys are stored centrally so we can avoid accidental collisions.
 // Remember: these numbers can *never* be changed.
 
-// next key: 21
+// next key: 23
 
 // We write the alarm count twice - once before doing any work, and once after.
 // If they disagree we assume the lower number is correct.
@@ -53,5 +53,7 @@
 #define PERSIST_KEY_THEME_COLOUR 17
 #define PERSIST_KEY_IDLE_EXIT_TIMEOUT 18
 #define PERSIST_KEY_QUIET_LISTEN 19
+#define PERSIST_KEY_STT_ENABLED 21
+#define PERSIST_KEY_REC_BACKLIGHT_COLOR 22
 
 #endif //APP_PERSIST_KEYS_H

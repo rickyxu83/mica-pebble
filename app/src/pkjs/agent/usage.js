@@ -40,7 +40,11 @@ function load() {
 }
 
 function save(usage) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(usage));
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(usage));
+    } catch (e) {
+        // Best-effort persistence.
+    }
 }
 
 function tokenCount(metadata, names) {
@@ -61,8 +65,8 @@ function recordResponse(response) {
         return;
     }
     var metadata = response.raw.usageMetadata || response.raw.usage || {};
-    var inputTokens = tokenCount(metadata, ['promptTokenCount', 'input_tokens', 'inputTokens']);
-    var outputTokens = tokenCount(metadata, ['candidatesTokenCount', 'output_tokens', 'outputTokens']);
+    var inputTokens = tokenCount(metadata, ['promptTokenCount', 'prompt_tokens', 'input_tokens', 'inputTokens']);
+    var outputTokens = tokenCount(metadata, ['candidatesTokenCount', 'completion_tokens', 'output_tokens', 'outputTokens']);
     var totalTokens = tokenCount(metadata, ['totalTokenCount', 'total_tokens', 'totalTokens']);
     if (!inputTokens && !outputTokens && !totalTokens) {
         return;

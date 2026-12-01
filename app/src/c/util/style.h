@@ -25,7 +25,9 @@
 // only use them where a runtime value is acceptable.
 #define ACCENT_COLOUR mica_theme_page_color()
 #define BRANDED_BACKGROUND_COLOUR COLOR_FALLBACK(ACCENT_COLOUR, GColorWhite)
-#define SELECTION_HIGHLIGHT_COLOUR COLOR_FALLBACK(ACCENT_COLOUR, GColorBlack)
+// Use the theme's deep accent for menu selection highlight so it stays
+// unmistakably distinct from mica_page_color() normal row backgrounds.
+#define SELECTION_HIGHLIGHT_COLOUR COLOR_FALLBACK(mica_theme_deep_accent(), GColorBlack)
 
 void bobby_status_bar_config(StatusBarLayer *status_bar);
 void bobby_status_bar_result_pane_config(StatusBarLayer *status_bar);

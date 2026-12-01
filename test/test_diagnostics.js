@@ -9,16 +9,26 @@ const path = require('path');
 const Module = require('module');
 
 // Stub modules that only exist inside the Pebble build.
+const mockKeys = new Proxy({}, {get: function() { return 0; }});
 const origLoad = Module._load;
 Module._load = function(request, parent, isMain) {
     if (request === 'message_keys') {
-        return new Proxy({}, {get: function() { return 0; }});
+        return mockKeys;
     }
     if (request === 'package.json') {
         return {version: '0.3'};
     }
     return origLoad.apply(this, arguments);
 };
+if (typeof Bun !== 'undefined' && Bun.plugin) {
+    Bun.plugin({
+        name: 'pebble-test-mocks',
+        setup(build) {
+            build.module('message_keys', () => ({exports: mockKeys, loader: 'object'}));
+            build.module('package.json', () => ({exports: {version: '0.3'}, loader: 'object'}));
+        }
+    });
+}
 
 // In-memory localStorage.
 const store = {};

@@ -33,6 +33,12 @@ typedef enum {
 } ThemeColour;
 
 typedef enum {
+  RecBacklightColorRed = 1,
+  RecBacklightColorGreen = 2,
+  RecBacklightColorAmber = 3,
+} RecBacklightColor;
+
+typedef enum {
   VibePatternSettingReveille = 1,
   VibePatternSettingMario = 2,
   VibePatternSettingNudgeNudge = 3,
@@ -47,8 +53,11 @@ VibePatternSetting settings_get_alarm_vibe_pattern();
 VibePatternSetting settings_get_timer_vibe_pattern();
 bool settings_get_should_confirm_transcripts();
 ThemeColour settings_get_theme_colour();
+RecBacklightColor settings_get_rec_backlight_color();
+void settings_apply_backlight_color(uint8_t intensity);
 int settings_get_idle_exit_timeout();
 int settings_get_ui_language();
 bool settings_get_use_system_cjk_font();
 bool settings_get_quiet_listen();
+bool settings_get_stt_enabled();
 const char* settings_get_assistant_runtime();

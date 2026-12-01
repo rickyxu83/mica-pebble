@@ -21,13 +21,16 @@
 #include "conversation_manager.h"
 #include "segments/segment_layer.h"
 #include "../settings/settings.h"
+#include "../util/face_layer.h"
 #include "../util/thinking_layer.h"
 #include "../util/style.h"
 #include "../util/round.h"
 #include "../util/transition.h"
 #include "../util/i18n.h"
+#include "../util/fonts.h"
 #include "../util/action_menu_crimes.h"
 #include "../util/logging.h"
+#include "../util/mic_adpcm.h"
 #include "../util/memory/malloc.h"
 #include "../util/memory/sdk.h"
 #include "../vibes/haptic_feedback.h"
@@ -38,6 +41,9 @@
 
 
 #define PADDING 5
+// Leave enough room at the bottom of the scroll content so the last line of
+// text never sits under the bottom bezel or the down content indicator.
+#define BOTTOM_PADDING (STATUS_BAR_LAYER_HEIGHT + 4)
 // New conversation segments rise into place from this many pixels below
 // their resting position, on the settle curve (see util/transition.c):
 // a fast rise with a slight overshoot past the resting position.
@@ -80,6 +86,26 @@
 // until it goes out (the phone-side safety restore is the last resort).
 #define QUIET_STOP_RETRY_MS 250
 #define QUIET_STOP_MAX_ATTEMPTS 40
+#define MIC_MAX_DURATION_SEC 15
+// The phone settles a transcription request within its own per-attempt
+// 12 s watchdog (initial attempt plus one retry); this watch-side backstop
+// is deliberately longer so it only fires when the phone never answers at all.
+#define STT_RESPONSE_TIMEOUT_MS 30000
+// Live PCM audio level envelope (own-mic recording path):
+// 15 Hz local control loop with asymmetric attack/release and bounded slew per
+// tick. Under mic_adpcm (local capture), levels come straight from the watch
+// 364 Hz HPF every 20 ms with zero BLE round-trip; under mic_stream fallback,
+// low-rate phone telemetry drives the same envelope smoothly.
+#define MIC_LEVEL_TICK_MS 85
+#define MIC_LEVEL_STALE_MS 950
+#define MIC_BACKLIGHT_MIN 96
+#define MIC_BACKLIGHT_MAX 255
+#define MIC_BACKLIGHT_INIT 96
+#define MIC_BACKLIGHT_MAX_STEP 20
+#define MIC_BANNER_HEIGHT 62
+#define STAGE_ANIM_TICK_MS 100
+#define RADIO_CONV_HEADER_H 22
+#define RADIO_CONV_FOOTER_H 31
 
 struct SessionWindow {
   Window* window;
@@ -87,6 +113,8 @@ struct SessionWindow {
   ConversationManager* manager;
   ScrollLayer* scroll_layer;
   StatusBarLayer* status_layer;
+  Layer* conv_header_layer;
+  Layer* conv_footer_layer;
   Layer* scroll_indicator_down;
   SegmentLayer** segment_layers;
   ThinkingLayer* thinking_layer;
@@ -109,6 +137,7 @@ struct SessionWindow {
   AppTimer *scroll_anim_timer;
   int pending_scroll_target;
   bool scroll_target_pending;
+  bool follow_tail;
   bool dictation_active;
   // True only while dictation_session_start() is on the stack: presenting
   // the dictation UI already covers (disappears) this window before the
@@ -137,8 +166,38 @@ struct SessionWindow {
   uint8_t touch_sample_count;
   Animation *touch_inertia_animation;
   int timeout;
+  // When the phone-side configuration page is open, the idle/quick-launch
+  // timeout is suspended so the watch app does not exit mid-configuration.
+  bool config_page_open;
   char* starting_prompt;
   char* last_prompt_label;
+  // Raw watch-microphone streaming to phone STT (SDK 4.44+)
+  Layer *stage_bg_layer;
+  Layer *mic_banner_layer;
+  FaceLayer *stage_face_layer;
+  AppTimer *stage_anim_timer;
+  uint32_t stage_anim_phase;
+  bool unobstructed_subscribed;
+  bool mic_streaming;
+  bool mic_using_adpcm;
+  bool mic_stream_confirmed;
+  bool mic_waiting_stt;
+  bool mic_cancelled;
+  bool stt_fallback_once;
+  uint32_t mic_round;
+  uint8_t mic_elapsed_sec;
+  AppTimer *mic_timer;
+  AppTimer *stt_timeout_timer;
+  // Live PCM volume envelope (0..255 target, Q8 smoothed envelope)
+  uint8_t mic_level_target;
+  uint16_t mic_level_env_q8;
+  uint8_t mic_peak_hold;
+  uint8_t mic_peak_hold_ticks;
+  uint8_t mic_backlight_red;
+  uint8_t mic_ui_shade;
+  uint8_t mic_ui_bar_px;
+  uint64_t mic_level_last_rx_ms;
+  AppTimer *mic_level_timer;
 };
 
 static void prv_window_load(Window *window);
@@ -168,21 +227,48 @@ static void prv_scrolled_handler(ScrollLayer* scroll_layer, void* context);
 static void prv_refresh_timeout(SessionWindow* sw);
 static void prv_timed_out(void *ctx);
 static void prv_cancel_timeout(SessionWindow* sw);
+static void prv_suspend_timeout_for_config(SessionWindow* sw, bool suspend);
 static void prv_action_menu_query(ActionMenu *action_menu, const ActionMenuItem *action, void *context);
 static void prv_action_menu_input(ActionMenu *action_menu, const ActionMenuItem *action, void *context);
 static void prv_start_dictation(SessionWindow *sw);
 static void prv_start_dictation_now(SessionWindow *sw);
+static void prv_start_system_dictation_now(SessionWindow *sw);
 static void prv_begin_dictation(SessionWindow *sw);
+static bool prv_start_mic_stream(SessionWindow *sw);
+static void prv_finish_mic_stream(SessionWindow *sw);
+static void prv_mic_cancel_timers(SessionWindow *sw);
+static void prv_cancel_mic_or_stt(SessionWindow *sw, bool notify_phone);
+static void prv_fallback_to_system_dictation(SessionWindow *sw);
+static void prv_set_recording_backlight_intensity(uint8_t intensity, bool enable_now);
+static void prv_restore_backlight(bool keep_lit);
+static void prv_conv_header_update_proc(Layer *layer, GContext *ctx);
+static void prv_conv_footer_update_proc(Layer *layer, GContext *ctx);
+static void prv_stage_bg_update_proc(Layer *layer, GContext *ctx);
+static void prv_mic_banner_update_proc(Layer *layer, GContext *ctx);
+static void prv_layout_voice_overlays(SessionWindow *sw);
+static void prv_update_voice_stage(SessionWindow *sw);
+static void prv_stage_anim_stop(SessionWindow *sw);
+static void prv_stage_anim_tick(void *context);
+static void prv_unobstructed_change(AnimationProgress progress, void *context);
+static void prv_unobstructed_did_change(void *context);
+static void prv_mic_level_tick_cb(void *context);
+static void prv_deliver_transcript(SessionWindow *sw, const char *transcript);
 static bool prv_quiet_send(bool start);
 static void prv_quiet_release(SessionWindow *sw);
 static void prv_quiet_ready_timeout(void *context);
 static void prv_quiet_inbox_received(DictionaryIterator *iter, void *context);
 static SessionWindow* prv_active_session_window(void);
+static SessionWindow* prv_session_window_for_inbox(void);
 static bool prv_submit_clarification_answer(SessionWindow *sw, const char *answer_text, const char *display_override);
 
 // QUIET_READY replies are routed to whichever session window is active;
 // one app-lifetime subscription is enough (same pattern as settings.c).
 static EventHandle s_quiet_inbox_handle;
+static SessionWindow *s_active_session_window;
+
+static void prv_deferred_anim_destroy(void *ctx) {
+  animation_destroy((Animation *)ctx);
+}
 
 void session_window_push(int timeout, char *starting_prompt) {
   if (!s_quiet_inbox_handle) {
@@ -209,6 +295,10 @@ void session_window_push(int timeout, char *starting_prompt) {
 
 static void prv_destroy(SessionWindow *sw) {
   BOBBY_LOG(APP_LOG_LEVEL_INFO, "destroying SessionWindow %p.", sw);
+  if (s_active_session_window == sw) {
+    s_active_session_window = NULL;
+  }
+  mica_transition_cancel_for_window(sw->window);
   // Cancels the QUIET timers (they must never fire on a freed window) and
   // restores Quiet Time if it was still engaged. With quiet_destroying
   // set, the release makes one last send attempt but arms no retry.
@@ -223,11 +313,40 @@ static void prv_destroy(SessionWindow *sw) {
   prv_cancel_thinking_move(sw);
   prv_cancel_follow_scroll(sw);
   prv_cancel_touch_inertia(sw);
-  dictation_session_destroy(sw->dictation);
+  prv_stage_anim_stop(sw);
+  prv_cancel_mic_or_stt(sw, false);
+  if (sw->unobstructed_subscribed) {
+    unobstructed_area_service_unsubscribe();
+    sw->unobstructed_subscribed = false;
+  }
+  if (sw->stage_face_layer) {
+    face_layer_destroy(sw->stage_face_layer);
+    sw->stage_face_layer = NULL;
+  }
+  if (sw->stage_bg_layer) {
+    layer_destroy(sw->stage_bg_layer);
+    sw->stage_bg_layer = NULL;
+  }
+  if (sw->mic_banner_layer) {
+    layer_destroy(sw->mic_banner_layer);
+    sw->mic_banner_layer = NULL;
+  }
+  if (sw->dictation) {
+    dictation_session_destroy(sw->dictation);
+    sw->dictation = NULL;
+  }
   for (int i = sw->segments_deleted; i < sw->segment_count; ++i) {
     segment_layer_destroy(sw->segment_layers[i]);
   }
   conversation_manager_destroy(sw->manager);
+  if (sw->conv_header_layer) {
+    layer_destroy(sw->conv_header_layer);
+    sw->conv_header_layer = NULL;
+  }
+  if (sw->conv_footer_layer) {
+    layer_destroy(sw->conv_footer_layer);
+    sw->conv_footer_layer = NULL;
+  }
   status_bar_layer_destroy(sw->status_layer);
   scroll_layer_destroy(sw->scroll_layer);
   bitmap_layer_destroy(sw->button_layer);
@@ -241,6 +360,9 @@ static void prv_destroy(SessionWindow *sw) {
   window_destroy(sw->window);
   if (sw->starting_prompt) {
     free(sw->starting_prompt);
+  }
+  if (sw->last_prompt_label) {
+    free(sw->last_prompt_label);
   }
   free(sw);
 }
@@ -256,7 +378,9 @@ static void prv_window_load(Window *window) {
   conversation_manager_set_handler(sw->manager, prv_conversation_manager_handler, sw);
   conversation_manager_set_deletion_handler(sw->manager, prv_conversation_entry_deleted_handler);
   sw->dictation = dictation_session_create(0, prv_dictation_status_callback, sw);
-  dictation_session_enable_confirmation(sw->dictation, settings_get_should_confirm_transcripts());
+  if (sw->dictation) {
+    dictation_session_enable_confirmation(sw->dictation, settings_get_should_confirm_transcripts());
+  }
 
   sw->segment_space = 3;
   sw->segment_count = 0;
@@ -264,17 +388,26 @@ static void prv_window_load(Window *window) {
   sw->segment_layers = bmalloc(sizeof(SegmentLayer*) * sw->segment_space);
 
   sw->status_layer = bstatus_bar_layer_create();
-  bobby_status_bar_config(sw->status_layer);
+  status_bar_layer_set_colors(sw->status_layer,
+      COLOR_FALLBACK(GColorLightGray, GColorWhite), GColorBlack);
+  status_bar_layer_set_separator_mode(sw->status_layer, StatusBarLayerSeparatorModeNone);
   layer_add_child(root_layer, (Layer *)sw->status_layer);
 
+  sw->conv_header_layer = blayer_create(GRect(0, STATUS_BAR_LAYER_HEIGHT, window_size.w, RADIO_CONV_HEADER_H));
+  layer_set_update_proc(sw->conv_header_layer, prv_conv_header_update_proc);
+  layer_add_child(root_layer, sw->conv_header_layer);
+
+  const int16_t scroll_y = STATUS_BAR_LAYER_HEIGHT + RADIO_CONV_HEADER_H;
+  const int16_t scroll_h = window_size.h - scroll_y - RADIO_CONV_FOOTER_H;
   sw->content_height = 0;
   sw->last_prompt_end_offset = 0;
-  sw->scroll_indicator_down = blayer_create(GRect(0, window_size.h - STATUS_BAR_LAYER_HEIGHT, window_size.w, STATUS_BAR_LAYER_HEIGHT));
-  sw->scroll_layer = bscroll_layer_create(GRect(0, STATUS_BAR_LAYER_HEIGHT, window_size.w, window_size.h - STATUS_BAR_LAYER_HEIGHT));
+  sw->follow_tail = true;
+  sw->scroll_indicator_down = blayer_create(GRect(0, window_size.h - RADIO_CONV_FOOTER_H - 12, window_size.w, 12));
+  sw->scroll_layer = bscroll_layer_create(GRect(0, scroll_y, window_size.w, scroll_h));
   scroll_layer_set_shadow_hidden(sw->scroll_layer, true);
   // Content size defaults to the (possibly animated) frame; pin it to the
   // full window size so segments created mid-transition keep correct widths.
-  scroll_layer_set_content_size(sw->scroll_layer, GSize(window_size.w, window_size.h));
+  scroll_layer_set_content_size(sw->scroll_layer, GSize(window_size.w, scroll_h));
   ContentIndicator* indicator = scroll_layer_get_content_indicator(sw->scroll_layer);
   const ContentIndicatorConfig up_config = (ContentIndicatorConfig) {
     .layer = status_bar_layer_get_layer(sw->status_layer),
@@ -282,7 +415,7 @@ static void prv_window_load(Window *window) {
     .alignment = GAlignCenter,
     .colors = {
       .foreground = GColorBlack,
-      .background = GColorWhite,
+      .background = COLOR_FALLBACK(GColorLightGray, GColorWhite),
     }
   };
   content_indicator_configure_direction(indicator, ContentIndicatorDirectionUp, &up_config);
@@ -292,7 +425,7 @@ static void prv_window_load(Window *window) {
     .alignment = GAlignCenter,
     .colors = {
       .foreground = GColorBlack,
-      .background = GColorWhite,
+      .background = COLOR_FALLBACK(GColorLightGray, GColorWhite),
     },
   };
   content_indicator_configure_direction(indicator, ContentIndicatorDirectionDown, &down_config);
@@ -304,7 +437,7 @@ static void prv_window_load(Window *window) {
   });
   scroll_layer_set_click_config_onto_window(sw->scroll_layer, window);
 
-  // This must be added after the scroll layer, to always appear on top.
+  // Kept for teardown symmetry, hidden in favor of the Radio LCD bottom action bar
   sw->button_bitmap = bgbitmap_create_with_resource(RESOURCE_ID_BUTTON_INDICATOR);
   GRect select_indicator_size = gbitmap_get_bounds(sw->button_bitmap);
   grect_align(&select_indicator_size, &window_bounds, GAlignRight, false);
@@ -312,17 +445,64 @@ static void prv_window_load(Window *window) {
   sw->button_layer = bbitmap_layer_create(select_indicator_size);
   bitmap_layer_set_bitmap(sw->button_layer, sw->button_bitmap);
   bitmap_layer_set_compositing_mode(sw->button_layer, GCompOpSet);
+  layer_set_hidden(bitmap_layer_get_layer(sw->button_layer), true);
   layer_add_child(root_layer, (Layer *)sw->button_layer);
 
-  // This must be added last.
+  sw->conv_footer_layer = blayer_create(GRect(0, window_size.h - RADIO_CONV_FOOTER_H, window_size.w, RADIO_CONV_FOOTER_H));
+  layer_set_update_proc(sw->conv_footer_layer, prv_conv_footer_update_proc);
+  layer_add_child(root_layer, sw->conv_footer_layer);
+
+  // This must be added last among scroll/chrome layers.
   layer_add_child(root_layer, sw->scroll_indicator_down);
+
+  sw->stage_bg_layer = blayer_create(GRect(0, STATUS_BAR_LAYER_HEIGHT, window_size.w, window_size.h - STATUS_BAR_LAYER_HEIGHT));
+  layer_set_update_proc(sw->stage_bg_layer, prv_stage_bg_update_proc);
+  layer_set_hidden(sw->stage_bg_layer, true);
+  layer_add_child(root_layer, sw->stage_bg_layer);
+
+  sw->stage_face_layer = face_layer_create(GRect((window_size.w - 72) / 2, STATUS_BAR_LAYER_HEIGHT + 16, 72, 72));
+  face_layer_set_expression(sw->stage_face_layer, FaceEyeDot, FaceEyeDot,
+      FaceMouthOmega, 0, 0, 0, FacePropNone);
+  layer_set_hidden(face_layer_get_layer(sw->stage_face_layer), true);
+  layer_add_child(root_layer, face_layer_get_layer(sw->stage_face_layer));
+
+  sw->mic_banner_layer = blayer_create(GRect(6, window_size.h - MIC_BANNER_HEIGHT - 6, window_size.w - 12, MIC_BANNER_HEIGHT));
+  layer_set_update_proc(sw->mic_banner_layer, prv_mic_banner_update_proc);
+  layer_set_hidden(sw->mic_banner_layer, true);
+  layer_add_child(root_layer, sw->mic_banner_layer);
+
   window_set_user_data(sw->window, sw);
 }
 
 static void prv_window_appear(Window *window) {
-  mica_page_apply_background(window);
+  window_set_background_color(window, COLOR_FALLBACK(GColorLightGray, GColorWhite));
+  settings_apply_backlight_color(255);
   SessionWindow *sw = (SessionWindow *)window_get_user_data(window);
-  mica_page_status_bar_colors(sw->status_layer);
+  s_active_session_window = sw;
+  if (sw->status_layer) {
+    status_bar_layer_set_colors(sw->status_layer,
+        COLOR_FALLBACK(GColorLightGray, GColorWhite), GColorBlack);
+    status_bar_layer_set_separator_mode(sw->status_layer, StatusBarLayerSeparatorModeNone);
+  }
+  // Defensive frame recovery: if a prior cover/interruption left the root
+  // layer offset outside an active slide transition, snap it back to (0, 0)
+  // so the session window can never reappear off-screen / blank.
+  if (!mica_transition_is_active_for_window(window)) {
+    Layer *root = window_get_root_layer(window);
+    GRect frame = layer_get_frame(root);
+    if (frame.origin.x != 0 || frame.origin.y != 0) {
+      frame.origin = GPointZero;
+      layer_set_frame(root, frame);
+    }
+  }
+  if (!sw->unobstructed_subscribed) {
+    UnobstructedAreaHandlers unobstructed_handlers = {
+      .change = prv_unobstructed_change,
+      .did_change = prv_unobstructed_did_change,
+    };
+    unobstructed_area_service_subscribe(unobstructed_handlers, sw);
+    sw->unobstructed_subscribed = true;
+  }
   if (sw->starting_prompt) {
     conversation_manager_add_input(sw->manager, sw->starting_prompt);
     sw->query_time = time(NULL);
@@ -353,14 +533,32 @@ static void prv_window_appear(Window *window) {
     touch_service_subscribe(prv_touch_event_handler, sw);
     sw->touch_subscribed = true;
   }
+  prv_update_voice_stage(sw);
+  layer_mark_dirty(window_get_root_layer(window));
 }
 
 static void prv_window_disappear(Window *window) {
   SessionWindow *sw = (SessionWindow *)window_get_user_data(window);
+  // If we were waiting for QUIET_READY when covered (e.g. notification),
+  // schedule dictation to resume when visible again instead of stranding
+  // the user on an empty screen.
+  if (sw->quiet_pending) {
+    sw->dictation_pending = true;
+  }
   // Leaving the window for good ends any Quiet Time hold. While dictation
   // is on screen - or still being presented, which already covers this
   // window before dictation_session_start() returns - the disappear is
   // just the dictation UI covering this window, so the hold stays.
+  if (sw->mic_streaming) {
+    prv_cancel_mic_or_stt(sw, true);
+  } else {
+    prv_restore_backlight(false);
+  }
+  prv_stage_anim_stop(sw);
+  if (sw->unobstructed_subscribed) {
+    unobstructed_area_service_unsubscribe();
+    sw->unobstructed_subscribed = false;
+  }
   if (!sw->dictation_active && !sw->dictation_starting) {
     prv_quiet_release(sw);
   }
@@ -401,7 +599,24 @@ static void prv_dictation_error(SessionWindow *sw, DictationSessionStatus status
         : "Dictation failed. Check the phone connection and Pebble app version, or use a sample prompt.";
   }
   BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Dictation failed: %d", (int)status);
-  conversation_add_error(conversation_manager_get_conversation(sw->manager), message);
+  conversation_manager_add_error(sw->manager, message);
+}
+
+static void prv_deliver_transcript(SessionWindow *sw, const char *transcript) {
+  if (!sw || !transcript || transcript[0] == '\0') {
+    return;
+  }
+  sw->dictation_interrupted = false;
+  sw->dictation_resume_attempts = 0;
+  if (sw->dictating_clarification) {
+    sw->dictating_clarification = false;
+    if (!prv_submit_clarification_answer(sw, transcript, transcript)) {
+      conversation_manager_add_input(sw->manager, transcript);
+    }
+  } else {
+    conversation_manager_add_input(sw->manager, transcript);
+  }
+  sw->query_time = time(NULL);
 }
 
 static void prv_dictation_status_callback(DictationSession *session, DictationSessionStatus status, char *transcript, void *context) {
@@ -409,17 +624,7 @@ static void prv_dictation_status_callback(DictationSession *session, DictationSe
   sw->dictation_active = false;
   switch (status) {
   case DictationSessionStatusSuccess:
-    sw->dictation_interrupted = false;
-    sw->dictation_resume_attempts = 0;
-    if (sw->dictating_clarification) {
-      sw->dictating_clarification = false;
-      if (!prv_submit_clarification_answer(sw, transcript, transcript)) {
-        conversation_manager_add_input(sw->manager, transcript);
-      }
-    } else {
-      conversation_manager_add_input(sw->manager, transcript);
-    }
-    sw->query_time = time(NULL);
+    prv_deliver_transcript(sw, transcript);
     break;
   case DictationSessionStatusFailureSystemAborted:
     // The system aborted dictation from outside the app (e.g. an incoming
@@ -503,7 +708,7 @@ static void prv_slide_stopped(Animation *animation, bool finished, void *context
   } else if (sw->thinking_move_animation == animation) {
     sw->thinking_move_animation = NULL;
   }
-  animation_destroy(animation);
+  app_timer_register(1, prv_deferred_anim_destroy, animation);
   free(ctx);
 }
 
@@ -686,7 +891,7 @@ static void prv_touch_inertia_stopped(Animation *animation, bool finished,
   if (sw->touch_inertia_animation == animation) {
     sw->touch_inertia_animation = NULL;
   }
-  animation_destroy(animation);
+  app_timer_register(1, prv_deferred_anim_destroy, animation);
   free(ctx);
 }
 
@@ -757,6 +962,7 @@ static void prv_touch_event_handler(const TouchEvent *event, void *context) {
     case TouchEvent_Touchdown: {
       prv_cancel_follow_scroll(sw);
       prv_cancel_touch_inertia(sw);
+      sw->follow_tail = false;
       const GPoint offset = scroll_layer_get_content_offset(sw->scroll_layer);
       // Setting the current offset without animation also stops any
       // animated follow-scroll already owned by the ScrollLayer.
@@ -782,7 +988,8 @@ static void prv_touch_event_handler(const TouchEvent *event, void *context) {
           TOUCH_DRAG_MIN_DISTANCE_PX * TOUCH_DRAG_MIN_DISTANCE_PX) {
         sw->touch_moved = true;
       }
-      if (sw->touch_moved) {
+      bool voice_overlay = sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending;
+      if (sw->touch_moved && !voice_overlay) {
         const int16_t offset_y = prv_clamp_scroll_offset_y(sw,
             (int32_t)sw->touch_start_offset_y + event->y - sw->touch_start_y);
         scroll_layer_set_content_offset(sw->scroll_layer,
@@ -801,7 +1008,8 @@ static void prv_touch_event_handler(const TouchEvent *event, void *context) {
           TOUCH_DRAG_MIN_DISTANCE_PX * TOUCH_DRAG_MIN_DISTANCE_PX;
       const int32_t velocity_milli_px_per_ms =
           moved ? prv_touch_velocity_milli_px_per_ms(sw) : 0;
-      if (moved) {
+      bool voice_overlay = sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending;
+      if (moved && !voice_overlay) {
         const int16_t offset_y = prv_clamp_scroll_offset_y(sw,
             (int32_t)sw->touch_start_offset_y + event->y - sw->touch_start_y);
         scroll_layer_set_content_offset(sw->scroll_layer,
@@ -811,6 +1019,11 @@ static void prv_touch_event_handler(const TouchEvent *event, void *context) {
       sw->touch_moved = false;
       sw->touch_last_end_ms = now;
       sw->touch_sample_count = 0;
+      if (voice_overlay) {
+        // Touch no longer ends recording mid-utterance; only the center
+        // button or the phone-side auto-endpoint finishes the stream.
+        break;
+      }
       if (velocity_milli_px_per_ms >
               TOUCH_MIN_VELOCITY_MILLI_PX_PER_MS ||
           velocity_milli_px_per_ms <
@@ -826,33 +1039,56 @@ static void prv_touch_event_handler(const TouchEvent *event, void *context) {
   }
 }
 
-static void prv_set_scroll_height(SessionWindow* sw) {
+static void prv_set_scroll_height_ex(SessionWindow* sw, bool force_scroll) {
   GSize old_size = scroll_layer_get_content_size(sw->scroll_layer);
-  GSize new_size = GSize(prv_holder_width(sw), sw->content_height + PADDING);
-  if (old_size.h == new_size.h && old_size.w == new_size.w) {
-    return;
-  }
-  // Decide whether the user is following the tail *before* the size
-  // changes: if they have scrolled up to read, new content must not yank
-  // the view away from what they are looking at.
+  GSize new_size = GSize(prv_holder_width(sw), sw->content_height + BOTTOM_PADDING);
   GRect scroll_frame = layer_get_frame(scroll_layer_get_layer(sw->scroll_layer));
   GPoint offset = scroll_layer_get_content_offset(sw->scroll_layer);
-  bool at_bottom = old_size.h <= scroll_frame.size.h ||
+  // Decide whether the user is following the tail *before* the size
+  // changes: if they have scrolled up to read, streaming updates must not
+  // yank the view away, whereas a brand-new user prompt (force_scroll)
+  // always jumps back to the latest turn.
+  bool near_bottom = old_size.h <= scroll_frame.size.h ||
       (-offset.y + scroll_frame.size.h) >= (old_size.h - SCROLL_FOLLOW_NEAR_BOTTOM_PX);
-  scroll_layer_set_content_size(sw->scroll_layer, new_size);
-  if (at_bottom && offset.y > -sw->last_prompt_end_offset) {
-    prv_request_follow_scroll(sw, -sw->last_prompt_end_offset);
+  if (force_scroll || near_bottom) {
+    sw->follow_tail = true;
+  }
+  bool size_changed = (old_size.h != new_size.h || old_size.w != new_size.w);
+  if (!size_changed && !force_scroll) {
+    return;
+  }
+  if (size_changed) {
+    scroll_layer_set_content_size(sw->scroll_layer, new_size);
+  }
+  int16_t bottom_target = prv_clamp_scroll_offset_y(sw, (int32_t)scroll_frame.size.h - new_size.h);
+  if (force_scroll) {
+    prv_request_follow_scroll(sw, bottom_target);
+  } else if (sw->follow_tail) {
+    int16_t cap_target = -sw->last_prompt_end_offset;
+    int16_t target = bottom_target > cap_target ? bottom_target : cap_target;
+    target = prv_clamp_scroll_offset_y(sw, target);
+    if (offset.y > target) {
+      prv_request_follow_scroll(sw, target);
+    } else if (new_size.h < old_size.h) {
+      const int16_t clamped = prv_clamp_scroll_offset_y(sw, offset.y);
+      if (clamped != offset.y) {
+        scroll_layer_set_content_offset(sw->scroll_layer, GPoint(0, clamped), false);
+      }
+    }
   } else if (new_size.h < old_size.h) {
     // The size shrank: the streaming height estimator overshoots (for
     // CJK text its word-break backtracking finds no breaks), and the
     // exact measurement taken when the response completes is smaller.
-    // The old grow-only guard kept the overshoot as a scrollable blank
-    // tail forever. Pull an out-of-range offset back into range.
+    // Pull an out-of-range offset back into range.
     const int16_t clamped = prv_clamp_scroll_offset_y(sw, offset.y);
     if (clamped != offset.y) {
       scroll_layer_set_content_offset(sw->scroll_layer, GPoint(0, clamped), false);
     }
   }
+}
+
+static void prv_set_scroll_height(SessionWindow* sw) {
+  prv_set_scroll_height_ex(sw, false);
 }
 
 static void prv_update_thinking_layer(SessionWindow* sw) {
@@ -874,7 +1110,7 @@ static void prv_update_thinking_layer(SessionWindow* sw) {
     if (sw->thinking_layer) {
       prv_cancel_thinking_move(sw);
       sw->content_height -= THINKING_LAYER_HEIGHT + 5;
-      layer_remove_from_parent(sw->thinking_layer);
+      // thinking_layer_dismiss shrinks out visibly and detaches on teardown.
       thinking_layer_dismiss(sw->thinking_layer);
       sw->thinking_layer = NULL;
     }
@@ -975,11 +1211,20 @@ static void prv_conversation_manager_handler(bool entry_added, void* context) {
   int layer_height = layer_get_frame(layer).size.h;
   sw->content_height += layer_height;
   EntryType entry_type = conversation_entry_get_type(entry);
+  bool force_scroll = false;
   if (entry_type == EntryTypePrompt) {
     sw->last_prompt_end_offset = prv_content_height(sw);
+    prv_cancel_touch_inertia(sw);
+    prv_cancel_follow_scroll(sw);
+    force_scroll = true;
+  } else if (entry_type == EntryTypeError) {
+    prv_cancel_touch_inertia(sw);
+    prv_cancel_follow_scroll(sw);
+    force_scroll = true;
   }
   prv_update_thinking_layer(sw);
-  prv_set_scroll_height(sw);
+  prv_set_scroll_height_ex(sw, force_scroll);
+  prv_update_voice_stage(sw);
   light_enable_interaction();
   prv_refresh_timeout(sw);
   // For responses that took longer than five seconds, pulse the vibe when we get useful data.
@@ -1032,12 +1277,14 @@ static void prv_conversation_entry_deleted_handler(int index, void* context) {
   }
   // We need to adjust the height of everything to compensate for the missing segment.
   sw->content_height -= removed_height;
+  sw->last_prompt_end_offset = (sw->last_prompt_end_offset > removed_height) ?
+      sw->last_prompt_end_offset - removed_height : 0;
   GPoint current_offset = scroll_layer_get_content_offset(sw->scroll_layer);
-  GPoint new_offset = GPoint(current_offset.x, current_offset.y - removed_height);
-  scroll_layer_set_content_offset(sw->scroll_layer, new_offset, false);
   GSize current_size = scroll_layer_get_content_size(sw->scroll_layer);
-  GSize new_size = GSize(prv_holder_width(sw), current_size.h - removed_height);
+  GSize new_size = GSize(prv_holder_width(sw), current_size.h > removed_height ? current_size.h - removed_height : 0);
   scroll_layer_set_content_size(sw->scroll_layer, new_size);
+  int16_t clamped_y = prv_clamp_scroll_offset_y(sw, (int32_t)current_offset.y + removed_height);
+  scroll_layer_set_content_offset(sw->scroll_layer, GPoint(current_offset.x, clamped_y), false);
   // We need to remove our first segment.
   layer_remove_from_parent(to_delete);
   segment_layer_destroy(sw->segment_layers[sw->segments_deleted]);
@@ -1047,10 +1294,30 @@ static void prv_conversation_entry_deleted_handler(int index, void* context) {
 }
 
 static void prv_back_clicked(ClickRecognizerRef recognizer, void *context) {
-  SessionWindow *sw = context;
-  if (sw) {
-    // An explicit cancel wins over any pending auto-resume.
-    sw->dictation_interrupted = false;
+  // The click context here is NOT the SessionWindow: the handlers are
+  // subscribed inside the scroll layer's click config provider, so Pebble
+  // passes the window's click-config context, which
+  // scroll_layer_set_click_config_onto_window() set to the ScrollLayer*.
+  // Reading SessionWindow fields (mic flags, manager) out of the
+  // ScrollLayer struct produced garbage pointers and a hard fault in
+  // conversation_peek() when BACK was pressed after a session (e.g. the
+  // "7点钟提醒我切牛肉" reminder/alarm conversation). Resolve the real
+  // window the same way the other click handlers do.
+  SessionWindow *sw = prv_active_session_window();
+  if (!sw) {
+    window_stack_pop(true);
+    return;
+  }
+  // An explicit cancel wins over any pending auto-resume.
+  sw->dictation_interrupted = false;
+  if (sw->mic_streaming || sw->mic_waiting_stt) {
+    prv_cancel_mic_or_stt(sw, true);
+    sw->dictating_clarification = false;
+    prv_quiet_release(sw);
+    if (conversation_peek(conversation_manager_get_conversation(sw->manager)) == NULL) {
+      mica_animate_window_pop(sw->window);
+    }
+    return;
   }
   // Only stop a dictation that is actually running (or mid-start). The
   // session object is created at window load, so a prompt-launched
@@ -1059,15 +1326,13 @@ static void prv_back_clicked(ClickRecognizerRef recognizer, void *context) {
   // session hard-faults in the firmware (reproduced in the emulator:
   // App fault PC 0xeeb1c from this handler). A finished/aborted session
   // has nothing to stop either; unload destroys the object.
-  if (sw && sw->dictation && (sw->dictation_active || sw->dictation_starting)) {
+  if (sw->dictation && (sw->dictation_active || sw->dictation_starting)) {
     sw->dictation_active = false;
     dictation_session_stop(sw->dictation);
   }
-  if (sw) {
-    // dictation_session_stop() delivers no status callback, so the user
-    // cancel path releases the Quiet Time hold itself.
-    prv_quiet_release(sw);
-  }
+  // dictation_session_stop() delivers no status callback, so the user
+  // cancel path releases the Quiet Time hold itself.
+  prv_quiet_release(sw);
   // Elastic pop: the mirror image of the elastic push, so the
   // conversation leaves the same way it arrived.
   mica_animate_window_pop(sw->window);
@@ -1085,10 +1350,20 @@ static void prv_click_config_provider(void *context) {
 
 static SessionWindow* prv_active_session_window(void) {
   Window *window = window_stack_get_top_window();
-  if (window == NULL) {
+  if (!window || !s_active_session_window || s_active_session_window->window != window) {
     return NULL;
   }
-  return window_get_user_data(window);
+  return s_active_session_window;
+}
+
+static SessionWindow* prv_session_window_for_inbox(void) {
+  if (!s_active_session_window || !s_active_session_window->window) {
+    return NULL;
+  }
+  if (!window_stack_contains_window(s_active_session_window->window)) {
+    return NULL;
+  }
+  return s_active_session_window;
 }
 
 static ConversationEntry* prv_active_clarification_entry(SessionWindow *sw) {
@@ -1150,20 +1425,22 @@ static bool prv_move_clarification_selection(SessionWindow *sw, int delta) {
 
 static void prv_up_clicked(ClickRecognizerRef recognizer, void *context) {
   SessionWindow* sw = prv_active_session_window();
-  if (!sw) {
+  if (!sw || sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending) {
     return;
   }
   if (prv_touch_click_should_be_ignored(sw)) {
     return;
   }
   if (!prv_move_clarification_selection(sw, -1)) {
+    prv_cancel_follow_scroll(sw);
+    sw->follow_tail = false;
     scroll_layer_scroll_up_click_handler(recognizer, sw->scroll_layer);
   }
 }
 
 static void prv_down_clicked(ClickRecognizerRef recognizer, void *context) {
   SessionWindow* sw = prv_active_session_window();
-  if (!sw) {
+  if (!sw || sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending) {
     return;
   }
   if (prv_touch_click_should_be_ignored(sw)) {
@@ -1177,6 +1454,13 @@ static void prv_down_clicked(ClickRecognizerRef recognizer, void *context) {
 static void prv_select_clicked(ClickRecognizerRef recognizer, void *context) {
   SessionWindow* sw = prv_active_session_window();
   if (!sw) {
+    return;
+  }
+  if (sw->mic_streaming) {
+    prv_finish_mic_stream(sw);
+    return;
+  }
+  if (sw->mic_waiting_stt) {
     return;
   }
   ConversationWidgetClarification *clarification = prv_active_clarification(sw);
@@ -1244,23 +1528,28 @@ static void prv_select_long_pressed(ClickRecognizerRef recognizer, void *context
     return;
   }
   ActionMenuLevel *action_menu = baction_menu_level_create(5);
-  action_menu_level_add_action(action_menu, "\"Yes.\"", prv_action_menu_input, "Yes.");
-  action_menu_level_add_action(action_menu, "\"No.\"", prv_action_menu_input, "No.");
+  action_menu_level_add_action(action_menu, i18n_is_chinese() ? "“是的”" : "\"Yes.\"", prv_action_menu_input, i18n_is_chinese() ? "是的" : "Yes.");
+  action_menu_level_add_action(action_menu, i18n_is_chinese() ? "“不是”" : "\"No.\"", prv_action_menu_input, i18n_is_chinese() ? "不是" : "No.");
   Conversation *conversation = conversation_manager_get_conversation(sw->manager);
   ConversationEntry *entry = conversation_peek(conversation);
-  EntryType type = conversation_entry_get_type(entry);
-  int separator_index = 3;
+  EntryType type = entry ? conversation_entry_get_type(entry) : EntryTypeDeleted;
+  int separator_index = 2;
   if (type == EntryTypeError) {
     ConversationEntry *last_prompt = conversation_get_last_of_type(conversation, EntryTypePrompt);
     if (last_prompt != NULL) {
       ConversationPrompt *prompt = conversation_entry_get_prompt(last_prompt);
-      sw->last_prompt_label = bmalloc(strlen(prompt->prompt) + 3);
-      snprintf(sw->last_prompt_label, strlen(prompt->prompt) + 3, "\"%s\"", prompt->prompt);
-      action_menu_level_add_action(action_menu, sw->last_prompt_label, prv_action_menu_input, prompt->prompt);
-      separator_index++;
+      if (prompt && prompt->prompt) {
+        if (sw->last_prompt_label) {
+          free(sw->last_prompt_label);
+        }
+        sw->last_prompt_label = bmalloc(strlen(prompt->prompt) + 3);
+        snprintf(sw->last_prompt_label, strlen(prompt->prompt) + 3, "\"%s\"", prompt->prompt);
+        action_menu_level_add_action(action_menu, sw->last_prompt_label, prv_action_menu_input, prompt->prompt);
+        separator_index++;
+      }
     }
   }
-  action_menu_level_add_action(action_menu, "Dictate", prv_action_menu_query, NULL);
+  action_menu_level_add_action(action_menu, S(STR_DICTATE), prv_action_menu_query, NULL);
   action_menu_level_set_separator_index(action_menu, separator_index);
   ActionMenuConfig config = (ActionMenuConfig) {
     .root_level = action_menu,
@@ -1297,7 +1586,7 @@ static void prv_scrolled_handler(ScrollLayer* scroll_layer, void* context) {
 }
 
 static void prv_refresh_timeout(SessionWindow* sw) {
-  if (sw->timeout == 0) {
+  if (sw->timeout == 0 || sw->config_page_open) {
     return;
   }
   if (sw->timeout_handle) {
@@ -1318,7 +1607,21 @@ static void prv_cancel_timeout(SessionWindow* sw) {
 static void prv_timed_out(void *ctx) {
   BOBBY_LOG(APP_LOG_LEVEL_DEBUG, "Timed out");
   SessionWindow *sw = ctx;
+  sw->timeout_handle = NULL;
   mica_animate_window_pop(sw->window);
+}
+
+static void prv_suspend_timeout_for_config(SessionWindow* sw, bool suspend) {
+  if (suspend) {
+    if (sw->timeout_handle) {
+      app_timer_cancel(sw->timeout_handle);
+      sw->timeout_handle = NULL;
+    }
+    sw->config_page_open = true;
+  } else {
+    sw->config_page_open = false;
+    prv_refresh_timeout(sw);
+  }
 }
 
 // --- Quiet Time while dictating -------------------------------------------
@@ -1416,12 +1719,106 @@ static void prv_quiet_ready_timeout(void *context) {
 }
 
 static void prv_quiet_inbox_received(DictionaryIterator *iter, void *context) {
+  SessionWindow *sw = prv_session_window_for_inbox();
+  if (!sw) {
+    return;
+  }
+  Tuple *config_open = dict_find(iter, MESSAGE_KEY_CONFIG_OPEN);
+  Tuple *config_closed = dict_find(iter, MESSAGE_KEY_CONFIG_CLOSED);
+  if (config_open) {
+    prv_suspend_timeout_for_config(sw, true);
+    return;
+  }
+  if (config_closed) {
+    prv_suspend_timeout_for_config(sw, false);
+    return;
+  }
+  Tuple *stt_result = dict_find(iter, MESSAGE_KEY_STT_RESULT);
+  Tuple *stt_fallback = dict_find(iter, MESSAGE_KEY_STT_FALLBACK);
+  Tuple *stt_level = dict_find(iter, MESSAGE_KEY_STT_LEVEL);
+  // Round isolation: the phone tags STT messages with the round they belong
+  // to (its audiostreamstart count, which mirrors prv_start_mic_stream()
+  // successes here 1:1 via s_mic_round_counter). A message from a dead round -
+  // the user cancelled, or a newer round has started since - must not deliver
+  // a transcript, level, or conjure up system dictation. Messages without a
+  // round tag (older phone-side builds) keep the legacy flag-only behaviour.
+  Tuple *stt_round = dict_find(iter, MESSAGE_KEY_STT_ROUND);
+  bool stt_round_ok = !stt_round || stt_round->type != TUPLE_INT ||
+      stt_round->value->int32 == (int32_t)sw->mic_round;
+  if (stt_level && stt_round_ok && sw->mic_streaming && !sw->mic_using_adpcm) {
+    int32_t level_val = 0;
+    if (stt_level->type == TUPLE_UINT) {
+      level_val = (int32_t)stt_level->value->uint32;
+    } else if (stt_level->type == TUPLE_INT) {
+      level_val = stt_level->value->int32;
+    }
+    if (level_val < 0) {
+      level_val = 0;
+    } else if (level_val > 255) {
+      level_val = 255;
+    }
+    sw->mic_level_target = (uint8_t)level_val;
+    sw->mic_level_last_rx_ms = prv_now_ms();
+    if (!stt_result && !stt_fallback) {
+      return;
+    }
+  }
+  if ((stt_result || stt_fallback) && !stt_round_ok) {
+    BOBBY_LOG(APP_LOG_LEVEL_INFO, "Dropping STT message for stale round %d (current round %d).",
+        (int)stt_round->value->int32, (int)sw->mic_round);
+  }
+  Tuple *stt_end = dict_find(iter, MESSAGE_KEY_STT_END);
+  if (stt_end && stt_round_ok && sw->mic_streaming) {
+    // Phone-side VAD heard speech followed by ~1.2 s of silence: finish
+    // recording now instead of waiting for a tap or the 15 s cap.
+    BOBBY_LOG(APP_LOG_LEVEL_INFO, "Phone endpointed the utterance; finishing mic stream early.");
+    prv_finish_mic_stream(sw);
+    return;
+  }
+  // A result can only belong to the waiting state: transcription starts
+  // when streaming stops, so a result seen while streaming is always stale.
+  if (stt_result && stt_result->type == TUPLE_CSTRING && stt_round_ok &&
+      sw->mic_waiting_stt) {
+    const char *text = stt_result->value->cstring;
+    prv_mic_cancel_timers(sw);
+    sw->mic_waiting_stt = false;
+    sw->mic_cancelled = false;
+    if (text && text[0] != '\0') {
+      BOBBY_LOG(APP_LOG_LEVEL_INFO, "Raw mic STT transcript received (%d bytes).", (int)strlen(text));
+      // Atomic UI handoff: create and lay out the user's prompt bubble and
+      // ThinkingLayer BEFORE hiding the transcribing overlay, and keep the
+      // backlight lit so no blank or black frame ever appears.
+      prv_deliver_transcript(sw, text);
+      prv_restore_backlight(true);
+      prv_update_voice_stage(sw);
+      layer_mark_dirty(window_get_root_layer(sw->window));
+      prv_quiet_release(sw);
+    } else {
+      prv_restore_backlight(true);
+      prv_update_voice_stage(sw);
+      prv_fallback_to_system_dictation(sw);
+    }
+    return;
+  }
+  if (stt_fallback && stt_round_ok && (sw->mic_waiting_stt || sw->mic_streaming)) {
+    BOBBY_LOG(APP_LOG_LEVEL_INFO, "Phone requested STT fallback to system dictation.");
+    prv_cancel_mic_or_stt(sw, false);
+    sw->mic_cancelled = false;
+    prv_restore_backlight(true);
+    prv_fallback_to_system_dictation(sw);
+    return;
+  }
+  // Mic-stream stop reason forwarded by the phone so diagnostics can see
+  // why the watch-side audio ended early.
+  Tuple *stt_stop_reason = dict_find(iter, MESSAGE_KEY_STT_STOP_REASON);
+  if (stt_stop_reason && stt_stop_reason->type == TUPLE_INT) {
+    BOBBY_LOG(APP_LOG_LEVEL_INFO, "Phone reports mic stop reason=%d.", (int)stt_stop_reason->value->int32);
+  }
   Tuple *tuple = dict_find(iter, MESSAGE_KEY_QUIET_READY);
   if (!tuple) {
     return;
   }
-  SessionWindow *sw = prv_active_session_window();
-  if (!sw || !sw->quiet_pending) {
+  if (!sw->quiet_pending) {
     return;
   }
   sw->quiet_pending = false;
@@ -1455,13 +1852,999 @@ static void prv_start_dictation(SessionWindow *sw) {
     prv_start_dictation_now(sw);
     return;
   }
+  if (!prv_quiet_send(true)) {
+    // Outbox busy/disconnected: start dictation immediately rather than
+    // staring at a blank screen for 3 seconds.
+    prv_start_dictation_now(sw);
+    return;
+  }
   sw->quiet_engaged = true;
   sw->quiet_pending = true;
-  prv_quiet_send(true);
   sw->quiet_timer = app_timer_register(QUIET_READY_TIMEOUT_MS, prv_quiet_ready_timeout, sw);
+  prv_update_voice_stage(sw);
+}
+
+// --- Raw microphone streaming to phone STT (SDK 4.44+) --------------------
+
+static void prv_set_recording_backlight_intensity(uint8_t intensity, bool enable_now) {
+  if (intensity < MIC_BACKLIGHT_MIN) {
+    intensity = MIC_BACKLIGHT_MIN;
+  }
+  settings_apply_backlight_color(intensity);
+  if (enable_now) {
+    light_enable(true);
+  }
+}
+
+static void prv_conv_header_update_proc(Layer *layer, GContext *ctx) {
+  SessionWindow *sw = prv_session_window_for_inbox();
+  const GRect bounds = layer_get_bounds(layer);
+  const int16_t w = bounds.size.w;
+  graphics_context_set_fill_color(ctx, COLOR_FALLBACK(GColorLightGray, GColorWhite));
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+
+  // 1px top hairline (separates clock) & 1px bottom divider (separates log)
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, GRect(0, 0, w, 1), 0, GCornerNone);
+  graphics_fill_rect(ctx, GRect(0, bounds.size.h - 1, w, 1), 0, GCornerNone);
+
+  const bool busy = sw && sw->manager &&
+      !conversation_is_idle(conversation_manager_get_conversation(sw->manager));
+  const GRect badge = GRect(8, 3, 52, 16);
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, badge, 3, GCornersAll);
+  graphics_context_set_text_color(ctx, COLOR_FALLBACK(GColorLightGray, GColorWhite));
+  graphics_draw_text(ctx, busy ? "RX BUSY" : "CH-LOG",
+      fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+      GRect(badge.origin.x, badge.origin.y - 1, badge.size.w, 16),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, "438.500 MHz",
+      fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+      GRect(64, 2, w - 72, 16),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+}
+
+static void prv_conv_footer_update_proc(Layer *layer, GContext *ctx) {
+  const GRect bounds = layer_get_bounds(layer);
+  const int16_t w = bounds.size.w;
+  const bool zh = i18n_is_chinese();
+  graphics_context_set_fill_color(ctx, COLOR_FALLBACK(GColorLightGray, GColorWhite));
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+
+  // Crisp 1px top viewport rule separating scrolled transcript from action bar
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, GRect(0, 0, w, 1), 0, GCornerNone);
+
+  const GRect pill = GRect(8, 3, w - 16, bounds.size.h - 6);
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, pill, 5, GCornersAll);
+  graphics_context_set_text_color(ctx, GColorWhite);
+
+  GFont f = !zh
+      ? fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD)
+      : (settings_get_use_system_cjk_font()
+          ? fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD)
+          : fonts_get_config()->small_font);
+  const char *label = zh ? "短按说话 · 上下翻页" : "SELECT: TALK · SCROLL";
+  const int16_t ty = pill.origin.y +
+      (zh && settings_get_use_system_cjk_font() ? 1 : 3);
+  graphics_draw_text(ctx, label, f,
+      GRect(pill.origin.x + 4, ty, pill.size.w - 8, pill.size.h - 2),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
+static void prv_restore_backlight(bool keep_lit) {
+  // Keep the user's configured Radio LCD backlight color instead of snapping
+  // back to white, while releasing the forced-on recording lock.
+  settings_apply_backlight_color(255);
+  light_enable(false);
+  if (keep_lit) {
+    light_enable_interaction();
+  }
+}
+
+static void prv_stage_anim_stop(SessionWindow *sw) {
+  if (sw && sw->stage_anim_timer) {
+    app_timer_cancel(sw->stage_anim_timer);
+    sw->stage_anim_timer = NULL;
+  }
+}
+
+static void prv_stage_anim_tick(void *context) {
+  SessionWindow *sw = context;
+  sw->stage_anim_timer = NULL;
+  if (!sw || !sw->stage_face_layer) {
+    return;
+  }
+  bool has_segments = (sw->segment_count > sw->segments_deleted);
+  if (has_segments || !sw->mic_waiting_stt) {
+    return;
+  }
+  sw->stage_anim_phase = (sw->stage_anim_phase + TRIG_MAX_ANGLE / 16) % TRIG_MAX_ANGLE;
+  int16_t look_x = (int16_t)(3 * sin_lookup(sw->stage_anim_phase) / TRIG_MAX_RATIO);
+  int16_t look_y = (int16_t)(2 * sin_lookup((sw->stage_anim_phase * 2) % TRIG_MAX_ANGLE) / TRIG_MAX_RATIO);
+  uint32_t wave_phase = (sw->stage_anim_phase * 2) % TRIG_MAX_ANGLE;
+  face_layer_set_expression(sw->stage_face_layer, FaceEyeSmall, FaceEyeSmall,
+      FaceMouthWave, look_x, look_y, wave_phase, FacePropNone);
+  sw->stage_anim_timer = app_timer_register(STAGE_ANIM_TICK_MS, prv_stage_anim_tick, sw);
+}
+
+static void prv_layout_voice_overlays(SessionWindow *sw) {
+  if (!sw || !sw->window) {
+    return;
+  }
+  Layer *root_layer = window_get_root_layer(sw->window);
+  GRect unobstructed = layer_get_unobstructed_bounds(root_layer);
+  if (unobstructed.size.w <= 0 || unobstructed.size.h <= 0) {
+    unobstructed = layer_get_bounds(root_layer);
+  }
+  int16_t banner_h = MIC_BANNER_HEIGHT;
+  int16_t avail_h = unobstructed.size.h - STATUS_BAR_LAYER_HEIGHT - 8;
+  if (banner_h > avail_h && avail_h > 44) {
+    banner_h = avail_h;
+  }
+  int16_t banner_y = unobstructed.size.h - banner_h - 6;
+  if (banner_y < STATUS_BAR_LAYER_HEIGHT + 4) {
+    banner_y = STATUS_BAR_LAYER_HEIGHT + 4;
+  }
+  GRect full_bounds = layer_get_bounds(root_layer);
+  if (sw->stage_bg_layer) {
+    layer_set_frame(sw->stage_bg_layer,
+        GRect(0, STATUS_BAR_LAYER_HEIGHT, full_bounds.size.w, full_bounds.size.h - STATUS_BAR_LAYER_HEIGHT));
+    if (!layer_get_hidden(sw->stage_bg_layer)) {
+      layer_mark_dirty(sw->stage_bg_layer);
+    }
+  }
+  if (sw->mic_banner_layer) {
+    layer_set_frame(sw->mic_banner_layer,
+        GRect(6, banner_y, unobstructed.size.w - 12, banner_h));
+  }
+  if (sw->stage_face_layer) {
+    int16_t top = STATUS_BAR_LAYER_HEIGHT + 4;
+    int16_t space_h = banner_y - top;
+    // During own-mic recording, reserve 38 px below the mascot for the
+    // high-contrast 7-bar black voice equalizer so both stay centered & clear.
+    int16_t eq_reserve = sw->mic_streaming ? 38 : 0;
+    int16_t avail_face_h = space_h - eq_reserve;
+    int16_t face_size = sw->mic_streaming ? 58 : 72;
+    if (avail_face_h < face_size + 4) {
+      face_size = avail_face_h > 38 ? avail_face_h - 4 : 36;
+    }
+    int16_t face_y = top + (avail_face_h - face_size) / 2;
+    if (face_y < top) {
+      face_y = top;
+    }
+    layer_set_frame(face_layer_get_layer(sw->stage_face_layer),
+        GRect((unobstructed.size.w - face_size) / 2, face_y, face_size, face_size));
+  }
+}
+
+static GColor prv_mic_surface_color(uint8_t shade) {
+  // Neutral grayscale reflectance modulation (66% LightGray at pause -> 100%
+  // White while speaking): preserves exact hue and 100% crisp black-ink
+  // legibility under Red, Green, AND Walkie-Talkie Amber frontlights while
+  // visually amplifying the LED brightness swing.
+  return shade >= 1 ? GColorWhite : COLOR_FALLBACK(GColorLightGray, GColorWhite);
+}
+
+static void prv_stage_bg_update_proc(Layer *layer, GContext *ctx) {
+  SessionWindow *sw = prv_session_window_for_inbox();
+  bool voice_active = sw && (sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending);
+  if (!voice_active) {
+    return;
+  }
+  const GRect bounds = layer_get_bounds(layer);
+  const int16_t w = bounds.size.w;
+  const bool zh = i18n_is_chinese();
+
+  GColor surface = sw->mic_streaming
+      ? prv_mic_surface_color(sw->mic_ui_shade)
+      : COLOR_FALLBACK(GColorLightGray, GColorWhite);
+  graphics_context_set_fill_color(ctx, surface);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+
+  // Subtle 1px divider separating the status bar clock from the Radio LCD panel
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, GRect(0, 0, w, 1), 0, GCornerNone);
+
+  const int16_t pad = 8;
+  const int16_t box_w = w - pad * 2;
+  const int16_t h = bounds.size.h;
+  GRect mic_acc = GRectZero;
+  bool has_mic_acc = false;
+#if PBL_API_EXISTS(layer_get_mic_accessory_bounds)
+  has_mic_acc = layer_get_mic_accessory_bounds(layer, &mic_acc) &&
+      mic_acc.size.w >= 40 && mic_acc.size.h >= 16;
+#endif
+
+  // --- 1. Instrument Status Strip (fixed y=6..34) ---
+  const int16_t top_y = 6;
+  const int16_t top_h = 28;
+  const GRect top_box = GRect(pad, top_y, box_w, top_h);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_round_rect(ctx, top_box, 5);
+
+  const int16_t badge_h = 20;
+  const int16_t badge_y = top_y + (top_h - badge_h) / 2;
+  const GRect tx_badge = GRect(pad + 6, badge_y, 50, badge_h);
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, tx_badge, 4, GCornersAll);
+  graphics_context_set_text_color(ctx, surface);
+  const char *mode_badge = sw->mic_streaming ? "TX ON" : (sw->mic_waiting_stt ? "RX" : "PREP");
+  graphics_draw_text(ctx, mode_badge, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+      GRect(tx_badge.origin.x, tx_badge.origin.y + 1, tx_badge.size.w, 16),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  char sub_badge[16];
+  if (sw->mic_streaming) {
+    snprintf(sub_badge, sizeof(sub_badge), "REC %ds", (int)sw->mic_elapsed_sec);
+  } else if (sw->mic_waiting_stt) {
+    snprintf(sub_badge, sizeof(sub_badge), "STT");
+  } else {
+    snprintf(sub_badge, sizeof(sub_badge), "INIT");
+  }
+  const GRect sec_badge = GRect(pad + 62, badge_y, 52, badge_h);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_round_rect(ctx, sec_badge, 4);
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, sub_badge, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+      GRect(sec_badge.origin.x, sec_badge.origin.y + 1, sec_badge.size.w, 16),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  // 5 stepped signal bars (full while transmitting)
+  const int16_t bars_right = pad + box_w - 8;
+  const int16_t bar_w = 5;
+  const int16_t bar_gap = 3;
+  const int16_t bar_base_y = top_y + top_h - 5;
+  const int lit_bars = sw->mic_streaming ? 5 : (sw->mic_waiting_stt ? 3 : 2);
+  for (int i = 0; i < 5; ++i) {
+    int16_t bh = 5 + i * 3;
+    int16_t bx = bars_right - (5 - i) * (bar_w + bar_gap) + bar_gap;
+    GRect br = GRect(bx, bar_base_y - bh, bar_w, bh);
+    if (i < lit_bars) {
+      graphics_context_set_fill_color(ctx, GColorBlack);
+      graphics_fill_rect(ctx, br, 0, GCornerNone);
+    } else {
+      graphics_context_set_stroke_color(ctx, GColorBlack);
+      graphics_context_set_stroke_width(ctx, 1);
+      graphics_draw_rect(ctx, br);
+    }
+  }
+
+  // --- 2. Fixed Bottom Slot (y=174..206) & Uniform S-Meter Geometry (y=124..166) ---
+  // S-Meter ends at y=166, safely 10px above the OS 36px mic privacy indicator
+  // (y=176..212), so Preparing -> Recording -> Transcribing has ZERO layout jump!
+  const int16_t ptt_h = 32;
+  const int16_t ptt_y = h - ptt_h - 6;
+  const int16_t meter_h = 42;
+  const int16_t meter_y = ptt_y - meter_h - 8;
+
+  // --- 3. Hero Channel & Frequency / Status Readout (centered cleanly) ---
+  const int16_t zone_top = top_y + top_h;
+  const int16_t zone_h = meter_y - zone_top;
+  const int16_t hero_y = zone_top + (zone_h - 54) / 2 - 2;
+  const char *hero_ch = sw->mic_streaming ? "TX-01" : (sw->mic_waiting_stt ? "RX-01" : "CH-01");
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, hero_ch,
+      fonts_get_system_font(FONT_KEY_BITHAM_30_BLACK),
+      GRect(8, hero_y, w - 16, 34),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  if (sw->mic_streaming) {
+    graphics_draw_text(ctx, "438.500 MHz",
+        fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+        GRect(8, hero_y + 32, w - 16, 26),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  } else {
+    const char *status_line = sw->mic_waiting_stt
+        ? (zh ? "正在语音识别…" : "Transcribing...")
+        : (zh ? "正在准备频道…" : "Starting mic...");
+    GFont status_font = !zh
+        ? fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD)
+        : (settings_get_use_system_cjk_font()
+            ? fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD)
+            : fonts_get_config()->title_font);
+    graphics_draw_text(ctx, status_line, status_font,
+        GRect(8, hero_y + 34, w - 16, 26),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  }
+
+  // --- 4. Uniform-Height 14-Segment Horizontal S-Meter Box (-20 .. 0 .. +3) ---
+  if (meter_y >= zone_top + 46) {
+    const GRect meter_box = GRect(pad, meter_y, box_w, meter_h);
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_context_set_stroke_width(ctx, 2);
+    graphics_draw_round_rect(ctx, meter_box, 5);
+
+    const uint8_t env = sw->mic_streaming ? (uint8_t)(sw->mic_level_env_q8 >> 8) : 0;
+    const uint8_t peak = sw->mic_streaming ? sw->mic_peak_hold : 0;
+    const int seg_count = 14;
+    const int16_t seg_w = 9;
+    const int16_t seg_gap = 3;
+    const int16_t total_seg_w = seg_count * seg_w + (seg_count - 1) * seg_gap;
+    const int16_t seg_x0 = (w - total_seg_w) / 2;
+    const int16_t seg_h = 13;
+    const int16_t seg_top_y = meter_y + 8;
+    const int16_t seg_base_y = seg_top_y + seg_h;
+
+    int lit_segs = (env * seg_count + 127) / 255;
+    if (env >= 14 && lit_segs < 1) {
+      lit_segs = 1;
+    }
+    if (lit_segs > seg_count) {
+      lit_segs = seg_count;
+    }
+    int peak_seg = -1;
+    if (peak >= 18) {
+      peak_seg = ((int)peak * (seg_count - 1) + 127) / 255;
+      if (peak_seg >= seg_count) {
+        peak_seg = seg_count - 1;
+      }
+    }
+
+    for (int i = 0; i < seg_count; ++i) {
+      int16_t sx = seg_x0 + i * (seg_w + seg_gap);
+      GRect sr = GRect(sx, seg_top_y, seg_w, seg_h);
+      if (i < lit_segs || i == peak_seg) {
+        graphics_context_set_fill_color(ctx, GColorBlack);
+        graphics_fill_rect(ctx, sr, 0, GCornerNone);
+      } else {
+        graphics_context_set_stroke_color(ctx, GColorBlack);
+        graphics_context_set_stroke_width(ctx, 1);
+        graphics_draw_rect(ctx, sr);
+      }
+    }
+
+    // Crisp 1px instrument baseline directly under the uniform S-Meter blocks
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    graphics_fill_rect(ctx, GRect(seg_x0, seg_base_y + 1, total_seg_w, 1), 0, GCornerNone);
+
+    // Crisp horizontal scale labels underneath the S-Meter blocks
+    graphics_context_set_text_color(ctx, GColorBlack);
+    GFont scale_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+    const int16_t scale_y = seg_base_y + 2;
+    graphics_draw_text(ctx, "-20", scale_font,
+        GRect(seg_x0 - 2, scale_y, 30, 16),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    graphics_draw_text(ctx, "0", scale_font,
+        GRect(w / 2 - 10, scale_y, 20, 16),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+    graphics_draw_text(ctx, "+3", scale_font,
+        GRect(seg_x0 + total_seg_w - 26, scale_y, 28, 16),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+  }
+
+  // --- 5. Bottom Solid Black Control Bar (seamlessly docks beside OS mic icon) ---
+  GFont ptt_font = !zh
+      ? fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD)
+      : (settings_get_use_system_cjk_font()
+          ? fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD)
+          : fonts_get_config()->small_font);
+  if (sw->mic_streaming && has_mic_acc) {
+    const GRect acc_pill = GRect(mic_acc.origin.x + 4, mic_acc.origin.y + 3,
+                                 mic_acc.size.w - 10, mic_acc.size.h - 6);
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    graphics_fill_rect(ctx, acc_pill, 5, GCornersAll);
+    graphics_context_set_text_color(ctx, GColorWhite);
+    const char *acc_hint = zh ? "短按发送·取消" : "SEL:SEND·BK";
+    const int16_t acc_ty = acc_pill.origin.y +
+        (zh && settings_get_use_system_cjk_font() ? 3 : 5);
+    graphics_draw_text(ctx, acc_hint, ptt_font,
+        GRect(acc_pill.origin.x + 2, acc_ty, acc_pill.size.w - 4, acc_pill.size.h - 4),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  } else {
+    const GRect ptt_box = GRect(pad, ptt_y, box_w, ptt_h);
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    graphics_fill_rect(ctx, ptt_box, 5, GCornersAll);
+    graphics_context_set_text_color(ctx, GColorWhite);
+    const char *ptt_hint;
+    if (sw->mic_streaming) {
+      ptt_hint = zh ? "短按发送 · 返回取消" : "SELECT: SEND · BACK: CANCEL";
+    } else if (sw->mic_waiting_stt) {
+      ptt_hint = zh ? "正在识别 · 返回取消" : "TRANSCRIBING · BACK: CANCEL";
+    } else {
+      ptt_hint = zh ? "准备录音 · 返回取消" : "STARTING · BACK: CANCEL";
+    }
+    const int16_t ptt_text_y = ptt_box.origin.y +
+        (zh && settings_get_use_system_cjk_font() ? 4 : 6);
+    graphics_draw_text(ctx, ptt_hint, ptt_font,
+        GRect(ptt_box.origin.x + 6, ptt_text_y, ptt_box.size.w - 12, ptt_box.size.h - 4),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  }
+}
+
+static void prv_update_voice_stage(SessionWindow *sw) {
+  if (!sw) {
+    return;
+  }
+  bool has_segments = (sw->segment_count > sw->segments_deleted);
+  bool voice_active = sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending;
+  // Keep the full-screen Analog VU Meter unified across preparing -> recording
+  // -> transcribing on EVERY turn (Turn 1, Turn 2, ...), switching to the text
+  // conversation screen only when recognized text arrives (or on cancel).
+  bool full_vu_stage = sw->mic_streaming || sw->mic_waiting_stt ||
+      (sw->quiet_pending && settings_get_stt_enabled() && !sw->stt_fallback_once);
+  prv_layout_voice_overlays(sw);
+
+  if (sw->stage_bg_layer) {
+    layer_set_hidden(sw->stage_bg_layer, !full_vu_stage);
+    if (full_vu_stage) {
+      layer_mark_dirty(sw->stage_bg_layer);
+    }
+  }
+  // Hide covered conversation layers while the full-screen VU Meter is active:
+  // Pebble's compositor has no opaque occlusion culling, so leaving ScrollLayer
+  // + Chinese FormattedTextLayers visible underneath forces full text re-render
+  // on every VU tick, starving mic_capture_start()'s 20 ms callback on Turn 2+!
+  if (sw->scroll_layer) {
+    layer_set_hidden(scroll_layer_get_layer(sw->scroll_layer), full_vu_stage);
+  }
+  if (sw->conv_header_layer) {
+    layer_set_hidden(sw->conv_header_layer, full_vu_stage);
+    if (!full_vu_stage) {
+      layer_mark_dirty(sw->conv_header_layer);
+    }
+  }
+  if (sw->conv_footer_layer) {
+    layer_set_hidden(sw->conv_footer_layer, full_vu_stage);
+    if (!full_vu_stage) {
+      layer_mark_dirty(sw->conv_footer_layer);
+    }
+  }
+  if (sw->button_layer) {
+    layer_set_hidden(bitmap_layer_get_layer(sw->button_layer), true);
+  }
+  if (sw->scroll_indicator_down) {
+    layer_set_hidden(sw->scroll_indicator_down, full_vu_stage);
+  }
+  if (sw->status_layer) {
+    if (full_vu_stage) {
+      GColor bar_bg = sw->mic_streaming
+          ? prv_mic_surface_color(sw->mic_ui_shade)
+          : COLOR_FALLBACK(GColorLightGray, GColorWhite);
+      status_bar_layer_set_colors(sw->status_layer, bar_bg, GColorBlack);
+    } else {
+      status_bar_layer_set_colors(sw->status_layer,
+          COLOR_FALLBACK(GColorLightGray, GColorWhite), GColorBlack);
+    }
+  }
+
+  if (sw->mic_banner_layer) {
+    // When the unified Radio LCD stage is active, it renders its own integrated
+    // bottom PTT bar so mic_banner_layer stays hidden (used only for fallback).
+    bool show_banner = voice_active && !full_vu_stage;
+    layer_set_hidden(sw->mic_banner_layer, !show_banner);
+    if (show_banner) {
+      layer_mark_dirty(sw->mic_banner_layer);
+    }
+  }
+
+  // Only show the fallback mascot stage when not using the unified VU stage
+  // (e.g., quiet_pending before system dictation fallback on an empty session).
+  bool show_stage_face = !has_segments && voice_active && !full_vu_stage;
+  if (sw->stage_face_layer) {
+    layer_set_hidden(face_layer_get_layer(sw->stage_face_layer), !show_stage_face);
+    if (show_stage_face) {
+      face_layer_set_color(sw->stage_face_layer, COLOR_FALLBACK(GColorMidnightGreen, GColorBlack));
+      if (sw->mic_waiting_stt) {
+        if (!sw->stage_anim_timer) {
+          sw->stage_anim_phase = 0;
+          face_layer_set_expression(sw->stage_face_layer, FaceEyeSmall, FaceEyeSmall,
+              FaceMouthWave, 0, 0, 0, FacePropNone);
+          sw->stage_anim_timer = app_timer_register(STAGE_ANIM_TICK_MS, prv_stage_anim_tick, sw);
+        }
+      } else {
+        prv_stage_anim_stop(sw);
+        face_layer_set_expression(sw->stage_face_layer, FaceEyeDot, FaceEyeDot,
+            FaceMouthOmega, 0, 0, 0, FacePropNone);
+      }
+    } else {
+      prv_stage_anim_stop(sw);
+    }
+  }
+}
+
+static void prv_unobstructed_change(AnimationProgress progress, void *context) {
+  (void)progress;
+  SessionWindow *sw = context;
+  if (sw && (sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending)) {
+    prv_layout_voice_overlays(sw);
+  }
+}
+
+static void prv_unobstructed_did_change(void *context) {
+  SessionWindow *sw = context;
+  if (sw && (sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending)) {
+    prv_layout_voice_overlays(sw);
+  }
+}
+
+static void prv_mic_level_tick_cb(void *context) {
+  SessionWindow *sw = context;
+  sw->mic_level_timer = NULL;
+  if (!sw || !sw->mic_streaming) {
+    return;
+  }
+  uint64_t now = prv_now_ms();
+  if (sw->mic_level_last_rx_ms > 0 && now >= sw->mic_level_last_rx_ms &&
+      (now - sw->mic_level_last_rx_ms) > MIC_LEVEL_STALE_MS) {
+    // Pause / silence decay: pull target smoothly back down when paused.
+    if (sw->mic_level_target > 40) {
+      sw->mic_level_target -= 40;
+    } else {
+      sw->mic_level_target = 0;
+    }
+  }
+
+  // Responsive syllable-tracking envelope in Q8 fixed point with bounded
+  // slew per 100 ms tick: quick rise on speech onset, smooth fade on pause,
+  // zero high-frequency strobe and low CPU load during Speex encoding.
+  int32_t target_q8 = ((int32_t)sw->mic_level_target) << 8;
+  int32_t cur_q8 = (int32_t)sw->mic_level_env_q8;
+  int32_t diff_q8 = target_q8 - cur_q8;
+  int32_t step_q8;
+  if (diff_q8 > 0) {
+    // Smooth syllable onset (~120 ms attack, capped at +80/tick)
+    step_q8 = (diff_q8 * 192) >> 8;
+    if (step_q8 > (80 << 8)) {
+      step_q8 = 80 << 8;
+    } else if (step_q8 == 0) {
+      step_q8 = diff_q8;
+    }
+  } else if (diff_q8 < 0) {
+    // Smooth pause release (~220 ms release, capped at -46/tick)
+    step_q8 = (diff_q8 * 115) >> 8;
+    if (step_q8 < -(46 << 8)) {
+      step_q8 = -(46 << 8);
+    } else if (step_q8 == 0) {
+      step_q8 = diff_q8;
+    }
+  } else {
+    step_q8 = 0;
+  }
+  int32_t next_q8 = cur_q8 + step_q8;
+  if (next_q8 < 0) {
+    next_q8 = 0;
+  } else if (next_q8 > (255 << 8)) {
+    next_q8 = 255 << 8;
+  }
+  uint8_t prev_env = (uint8_t)(cur_q8 >> 8);
+  sw->mic_level_env_q8 = (uint16_t)next_q8;
+  uint8_t env = (uint8_t)(next_q8 >> 8);
+
+  // Peak-hold marker: captures syllable peak, holds ~300 ms (3 ticks), then
+  // glides smoothly downward like a classic VU peak indicator.
+  uint8_t prev_peak = sw->mic_peak_hold;
+  if (env >= sw->mic_peak_hold) {
+    sw->mic_peak_hold = env;
+    sw->mic_peak_hold_ticks = 3;
+  } else if (sw->mic_peak_hold_ticks > 0) {
+    sw->mic_peak_hold_ticks--;
+  } else if (sw->mic_peak_hold > 14) {
+    sw->mic_peak_hold -= 14;
+  } else {
+    sw->mic_peak_hold = 0;
+  }
+  bool dial_changed = (env != prev_env) || (sw->mic_peak_hold != prev_peak);
+
+  // Smooth RGB backlight from a clearly-lit baseline (56/255 ≈ 22% PWM,
+  // ~49% perceived brightness so silence is clearly lit) up to 255/255 (100%
+  // on speech), giving a clear 2x perceived brightness surge on every syllable.
+  uint8_t desired_level = (uint8_t)(MIC_BACKLIGHT_MIN +
+      (((uint32_t)(MIC_BACKLIGHT_MAX - MIC_BACKLIGHT_MIN) * env) / 255));
+  int16_t level_delta = (int16_t)desired_level - (int16_t)sw->mic_backlight_red;
+  if (level_delta >= 4 || level_delta <= -4) {
+    int16_t step = level_delta;
+    if (step > MIC_BACKLIGHT_MAX_STEP) step = MIC_BACKLIGHT_MAX_STEP;
+    else if (step < -MIC_BACKLIGHT_MAX_STEP) step = -MIC_BACKLIGHT_MAX_STEP;
+    sw->mic_backlight_red = (uint8_t)((int16_t)sw->mic_backlight_red + step);
+    prv_set_recording_backlight_intensity(sw->mic_backlight_red, false);
+  }
+
+  // Hysteretic neutral reflectance step (LightGray 66% at pause <-> White 100%
+  // while speaking) to visibly reinforce the LED brightness swing without
+  // strobing or losing black-ink legibility.
+  uint8_t new_shade = sw->mic_ui_shade;
+  if (new_shade == 0 && env >= 68) {
+    new_shade = 1;
+  } else if (new_shade != 0 && env <= 28) {
+    new_shade = 0;
+  }
+  bool shade_changed = (new_shade != sw->mic_ui_shade);
+
+  uint8_t bar_pct = (uint8_t)(((uint32_t)env * 100) / 255);
+  int16_t bar_delta = (int16_t)bar_pct - (int16_t)sw->mic_ui_bar_px;
+  bool banner_dirty = shade_changed || (bar_delta >= 2 || bar_delta <= -2);
+  if (banner_dirty) {
+    sw->mic_ui_shade = new_shade;
+    sw->mic_ui_bar_px = bar_pct;
+    if (sw->mic_banner_layer) {
+      layer_mark_dirty(sw->mic_banner_layer);
+    }
+  }
+  if ((dial_changed || shade_changed) && sw->stage_bg_layer && !layer_get_hidden(sw->stage_bg_layer)) {
+    layer_mark_dirty(sw->stage_bg_layer);
+    if (shade_changed && sw->status_layer) {
+      status_bar_layer_set_colors(sw->status_layer, prv_mic_surface_color(sw->mic_ui_shade), GColorBlack);
+    }
+  }
+
+  sw->mic_level_timer = app_timer_register(MIC_LEVEL_TICK_MS, prv_mic_level_tick_cb, sw);
+}
+
+static void prv_mic_banner_update_proc(Layer *layer, GContext *ctx) {
+  SessionWindow *sw = prv_session_window_for_inbox();
+  if (!sw || (!sw->mic_streaming && !sw->mic_waiting_stt && !sw->quiet_pending)) {
+    return;
+  }
+  GRect bounds = layer_get_bounds(layer);
+  GColor bg = sw->mic_streaming
+      ? prv_mic_surface_color(sw->mic_ui_shade)
+      : COLOR_FALLBACK(GColorOxfordBlue, GColorBlack);
+  GColor fg = sw->mic_streaming ? GColorBlack : GColorWhite;
+  graphics_context_set_fill_color(ctx, bg);
+  graphics_fill_rect(ctx, bounds, 8, GCornersAll);
+  graphics_context_set_stroke_color(ctx, fg);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_round_rect(ctx, bounds, 8);
+
+  graphics_context_set_text_color(ctx, fg);
+  char title[40];
+  const char *subtitle;
+  if (sw->mic_streaming) {
+    if (i18n_is_chinese()) {
+      snprintf(title, sizeof(title), "正在录音 %ds", (int)sw->mic_elapsed_sec);
+      subtitle = "中键发送 · 返回取消";
+    } else {
+      snprintf(title, sizeof(title), "Recording %ds", (int)sw->mic_elapsed_sec);
+      subtitle = "Select: send · Back: cancel";
+    }
+    uint8_t env = (uint8_t)(sw->mic_level_env_q8 >> 8);
+    int16_t dot_r = 4 + (int16_t)((env * 2) / 255);
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    graphics_fill_circle(ctx, GPoint(18, 18), dot_r);
+  } else if (sw->mic_waiting_stt) {
+    if (i18n_is_chinese()) {
+      snprintf(title, sizeof(title), "正在语音识别…");
+      subtitle = "按返回取消";
+    } else {
+      snprintf(title, sizeof(title), "Transcribing...");
+      subtitle = "Back to cancel";
+    }
+  } else {
+    if (i18n_is_chinese()) {
+      snprintf(title, sizeof(title), "准备录音…");
+      subtitle = "按返回取消";
+    } else {
+      snprintf(title, sizeof(title), "Starting mic...");
+      subtitle = "Back to cancel";
+    }
+  }
+
+  GFont title_font = i18n_is_chinese()
+      ? fonts_get_config()->small_font
+      : fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  GFont sub_font = i18n_is_chinese()
+      ? fonts_get_config()->small_font
+      : fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  int16_t text_x = sw->mic_streaming ? 30 : 10;
+  graphics_draw_text(ctx, title, title_font,
+      GRect(text_x, 6, bounds.size.w - text_x - 8, 22),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+  graphics_draw_text(ctx, subtitle, sub_font,
+      GRect(4, 34, bounds.size.w - 8, 22),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
+static void prv_mic_send_cancel_to_phone(void) {
+  DictionaryIterator *iter;
+  if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
+    dict_write_uint8(iter, MESSAGE_KEY_STT_CANCEL, 1);
+    app_message_outbox_send();
+  }
+}
+
+static void prv_mic_cancel_timers(SessionWindow *sw) {
+  if (sw->mic_timer) {
+    app_timer_cancel(sw->mic_timer);
+    sw->mic_timer = NULL;
+  }
+  if (sw->stt_timeout_timer) {
+    app_timer_cancel(sw->stt_timeout_timer);
+    sw->stt_timeout_timer = NULL;
+  }
+  if (sw->mic_level_timer) {
+    app_timer_cancel(sw->mic_level_timer);
+    sw->mic_level_timer = NULL;
+  }
+}
+
+static void prv_cancel_mic_or_stt(SessionWindow *sw, bool notify_phone) {
+  if (!sw) {
+    return;
+  }
+  prv_mic_cancel_timers(sw);
+  if (sw->mic_using_adpcm || mic_adpcm_is_busy()) {
+    sw->mic_using_adpcm = false;
+    sw->mic_streaming = false;
+    sw->mic_stream_confirmed = false;
+    mic_adpcm_cancel();
+  } else if (sw->mic_streaming || mic_stream_to_phone_is_active()) {
+    sw->mic_streaming = false;
+    sw->mic_stream_confirmed = false;
+    mic_stream_to_phone_stop();
+  }
+  sw->mic_waiting_stt = false;
+  sw->mic_cancelled = true;
+  sw->mic_level_target = 0;
+  sw->mic_level_env_q8 = 0;
+  prv_restore_backlight(false);
+  prv_update_voice_stage(sw);
+  if (notify_phone) {
+    prv_mic_send_cancel_to_phone();
+  }
+}
+
+static void prv_fallback_to_system_dictation(SessionWindow *sw) {
+  if (!sw) {
+    return;
+  }
+  BOBBY_LOG(APP_LOG_LEVEL_INFO, "Falling back to system DictationSession.");
+  sw->stt_fallback_once = true;
+  prv_start_system_dictation_now(sw);
+}
+
+static void prv_stt_timeout_cb(void *context) {
+  SessionWindow *sw = context;
+  sw->stt_timeout_timer = NULL;
+  if (!sw->mic_waiting_stt) {
+    return;
+  }
+  BOBBY_LOG(APP_LOG_LEVEL_WARNING, "STT response timed out; falling back to system dictation.");
+  prv_cancel_mic_or_stt(sw, true);
+  sw->mic_cancelled = false;
+  prv_restore_backlight(true);
+  prv_fallback_to_system_dictation(sw);
+}
+
+static void prv_finish_mic_stream(SessionWindow *sw) {
+  if (!sw || !sw->mic_streaming) {
+    return;
+  }
+  if (sw->mic_timer) {
+    app_timer_cancel(sw->mic_timer);
+    sw->mic_timer = NULL;
+  }
+  if (sw->mic_level_timer) {
+    app_timer_cancel(sw->mic_level_timer);
+    sw->mic_level_timer = NULL;
+  }
+  sw->mic_streaming = false;
+  sw->mic_stream_confirmed = false;
+  sw->mic_level_target = 0;
+  sw->mic_level_env_q8 = 0;
+  sw->mic_peak_hold = 0;
+  sw->mic_peak_hold_ticks = 0;
+  sw->mic_ui_shade = 0;
+  if (sw->mic_using_adpcm) {
+    mic_adpcm_finish();
+  } else {
+    mic_stream_to_phone_stop();
+  }
+  // Keep the screen lit in normal backlight color during the STT wait so the
+  // display never goes black between recording stop and conversation update.
+  prv_restore_backlight(true);
+
+  sw->mic_waiting_stt = true;
+  prv_update_voice_stage(sw);
+  layer_mark_dirty(window_get_root_layer(sw->window));
+  if (sw->stt_timeout_timer) {
+    app_timer_cancel(sw->stt_timeout_timer);
+  }
+  sw->stt_timeout_timer = app_timer_register(STT_RESPONSE_TIMEOUT_MS, prv_stt_timeout_cb, sw);
+}
+
+static void prv_mic_tick_cb(void *context) {
+  SessionWindow *sw = context;
+  sw->mic_timer = NULL;
+  if (!sw->mic_streaming) {
+    return;
+  }
+  sw->mic_elapsed_sec++;
+  if (sw->mic_elapsed_sec >= MIC_MAX_DURATION_SEC) {
+    BOBBY_LOG(APP_LOG_LEVEL_INFO, "Mic stream reached max duration (%ds); finishing.", MIC_MAX_DURATION_SEC);
+    prv_finish_mic_stream(sw);
+    return;
+  }
+  if (sw->stage_bg_layer && !layer_get_hidden(sw->stage_bg_layer)) {
+    layer_mark_dirty(sw->stage_bg_layer);
+  }
+  if (sw->mic_banner_layer && !layer_get_hidden(sw->mic_banner_layer)) {
+    layer_mark_dirty(sw->mic_banner_layer);
+  }
+  sw->mic_timer = app_timer_register(1000, prv_mic_tick_cb, sw);
+}
+
+static void prv_mic_started_cb(void *context) {
+  SessionWindow *sw = context;
+  if (!sw || !sw->mic_streaming) {
+    return;
+  }
+  sw->mic_stream_confirmed = true;
+  BOBBY_LOG(APP_LOG_LEVEL_INFO, "Raw mic stream accepted by phone.");
+  prv_layout_voice_overlays(sw);
+  if (sw->stage_bg_layer && !layer_get_hidden(sw->stage_bg_layer)) {
+    layer_mark_dirty(sw->stage_bg_layer);
+  }
+  if (sw->mic_banner_layer && !layer_get_hidden(sw->mic_banner_layer)) {
+    layer_mark_dirty(sw->mic_banner_layer);
+  }
+}
+
+static void prv_mic_stopped_cb(MicStreamStopReason reason, void *context) {
+  SessionWindow *sw = context;
+  if (!sw) {
+    return;
+  }
+  BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Raw mic stream stopped unexpectedly: reason=%d", (int)reason);
+  // Forward the stop reason to the phone so diagnostics can log it.
+  DictionaryIterator *iter;
+  if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
+    dict_write_int32(iter, MESSAGE_KEY_STT_STOP_REASON, (int32_t)reason);
+    dict_write_uint32(iter, MESSAGE_KEY_STT_ROUND, sw->mic_round);
+    app_message_outbox_send();
+  }
+  prv_mic_cancel_timers(sw);
+  sw->mic_streaming = false;
+  sw->mic_stream_confirmed = false;
+  sw->mic_waiting_stt = false;
+  sw->mic_level_target = 0;
+  sw->mic_level_env_q8 = 0;
+  prv_restore_backlight(!sw->mic_cancelled);
+  prv_update_voice_stage(sw);
+  if (sw->mic_cancelled) {
+    return;
+  }
+  if (reason == MicStreamStopReasonFocusLost || reason == MicStreamStopReasonInterrupted) {
+    sw->dictation_interrupted = true;
+    return;
+  }
+  prv_fallback_to_system_dictation(sw);
+}
+
+static void prv_mic_adpcm_level_cb(uint8_t level, void *context) {
+  SessionWindow *sw = context;
+  if (!sw || !sw->mic_streaming || !sw->mic_using_adpcm) {
+    return;
+  }
+  sw->mic_level_target = level;
+  sw->mic_level_last_rx_ms = prv_now_ms();
+}
+
+static void prv_mic_adpcm_stopped_cb(MicCaptureStopReason reason, void *context) {
+  SessionWindow *sw = context;
+  if (!sw) {
+    return;
+  }
+  BOBBY_LOG(APP_LOG_LEVEL_WARNING, "mic_adpcm stopped unexpectedly: reason=%d", (int)reason);
+  DictionaryIterator *iter;
+  if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
+    dict_write_int32(iter, MESSAGE_KEY_STT_STOP_REASON, 100 + (int32_t)reason);
+    dict_write_uint32(iter, MESSAGE_KEY_STT_ROUND, sw->mic_round);
+    app_message_outbox_send();
+  }
+  prv_mic_cancel_timers(sw);
+  sw->mic_using_adpcm = false;
+  sw->mic_streaming = false;
+  sw->mic_stream_confirmed = false;
+  sw->mic_waiting_stt = false;
+  sw->mic_level_target = 0;
+  sw->mic_level_env_q8 = 0;
+  prv_restore_backlight(!sw->mic_cancelled);
+  prv_update_voice_stage(sw);
+  if (sw->mic_cancelled) {
+    return;
+  }
+  if (reason == MicCaptureStopReasonFocusLost || reason == MicCaptureStopReasonInterrupted) {
+    sw->dictation_interrupted = true;
+    return;
+  }
+  prv_fallback_to_system_dictation(sw);
+}
+
+static void prv_mic_adpcm_flushed_cb(bool ok, void *context) {
+  SessionWindow *sw = context;
+  if (!sw) {
+    return;
+  }
+  sw->mic_using_adpcm = false;
+  if (!ok && sw->mic_waiting_stt && !sw->mic_cancelled) {
+    BOBBY_LOG(APP_LOG_LEVEL_WARNING, "mic_adpcm flush failed; falling back to system dictation.");
+    prv_cancel_mic_or_stt(sw, true);
+    sw->mic_cancelled = false;
+    prv_restore_backlight(true);
+    prv_fallback_to_system_dictation(sw);
+  }
+}
+
+static bool prv_start_mic_stream(SessionWindow *sw) {
+  uint32_t round_id = mic_adpcm_next_round();
+  bool using_adpcm = false;
+
+  // Primary path (Plan B): local mic_capture_start() with 364 Hz HPF voice-only
+  // VU needle + 8 kHz IMA-ADPCM reliable AppMessage upload (zero BLE contention).
+  MicAdpcmHandlers adpcm_handlers = {
+    .on_level = prv_mic_adpcm_level_cb,
+    .on_stopped = prv_mic_adpcm_stopped_cb,
+    .on_flushed = prv_mic_adpcm_flushed_cb,
+  };
+  MicCaptureStartResult cap_res = mic_adpcm_start(round_id, adpcm_handlers, sw);
+  if (cap_res == MicCaptureStartOk) {
+    using_adpcm = true;
+  } else {
+    BOBBY_LOG(APP_LOG_LEVEL_WARNING, "mic_adpcm_start failed (%d); falling back to mic_stream_to_phone.", (int)cap_res);
+    DictionaryIterator *iter;
+    if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
+      dict_write_int32(iter, MESSAGE_KEY_STT_STOP_REASON, 200 + (int32_t)cap_res);
+      dict_write_uint32(iter, MESSAGE_KEY_STT_ROUND, round_id);
+      app_message_outbox_send();
+    }
+    MicStreamHandlers handlers = {
+      .started = prv_mic_started_cb,
+      .stopped = prv_mic_stopped_cb,
+    };
+    MicStreamStartResult res = mic_stream_to_phone_start(handlers, sw);
+    if (res != MicStreamStartOk) {
+      BOBBY_LOG(APP_LOG_LEVEL_WARNING, "mic_stream_to_phone_start failed: %d", (int)res);
+      return false;
+    }
+  }
+
+  sw->mic_using_adpcm = using_adpcm;
+  sw->mic_streaming = true;
+  sw->mic_stream_confirmed = using_adpcm;
+  sw->mic_waiting_stt = false;
+  sw->mic_cancelled = false;
+  sw->mic_round = round_id;
+  sw->mic_elapsed_sec = 0;
+  sw->mic_level_target = 0;
+  sw->mic_level_env_q8 = 0;
+  sw->mic_peak_hold = 0;
+  sw->mic_peak_hold_ticks = 0;
+  sw->mic_backlight_red = MIC_BACKLIGHT_INIT;
+  sw->mic_ui_shade = 0;
+  sw->mic_ui_bar_px = 0;
+  sw->mic_level_last_rx_ms = prv_now_ms();
+  prv_set_recording_backlight_intensity(sw->mic_backlight_red, true);
+  prv_update_voice_stage(sw);
+  sw->mic_timer = app_timer_register(1000, prv_mic_tick_cb, sw);
+  sw->mic_level_timer = app_timer_register(MIC_LEVEL_TICK_MS, prv_mic_level_tick_cb, sw);
+  BOBBY_LOG(APP_LOG_LEVEL_INFO, "Mic recording started (round %lu, mode=%s, backlight=%d).",
+      (unsigned long)sw->mic_round, using_adpcm ? "adpcm" : "stream",
+      (int)settings_get_rec_backlight_color());
+  return true;
 }
 
 static void prv_start_dictation_now(SessionWindow *sw) {
+#if !ENABLE_FEATURE_FIXED_PROMPT
+  if (!sw->stt_fallback_once && settings_get_stt_enabled()) {
+    if (prv_start_mic_stream(sw)) {
+      return;
+    }
+    BOBBY_LOG(APP_LOG_LEVEL_INFO, "Raw mic stream unavailable; falling back to system dictation.");
+  }
+#endif
+  sw->stt_fallback_once = false;
+  prv_start_system_dictation_now(sw);
+}
+
+static void prv_start_system_dictation_now(SessionWindow *sw) {
+  prv_update_voice_stage(sw);
   // Dictation needs a ridiculous amount of memory to behave properly.
   free(bmalloc(2048));
 #if !ENABLE_FEATURE_FIXED_PROMPT
@@ -1474,7 +2857,8 @@ static void prv_start_dictation_now(SessionWindow *sw) {
     }
   }
   if (!sw->dictation) {
-    conversation_add_error(conversation_manager_get_conversation(sw->manager),
+    prv_quiet_release(sw);
+    conversation_manager_add_error(sw->manager,
         i18n_is_chinese()
             ? "手机未连接，或当前 Pebble App 不支持语音输入。请检查连接和 App 版本，或返回使用示例问题。"
             : "Phone not connected or dictation is unsupported by this Pebble app. Check the connection/app version or use a sample prompt.");
@@ -1486,6 +2870,7 @@ static void prv_start_dictation_now(SessionWindow *sw) {
   if (start_status == DictationSessionStatusSuccess) {
     sw->dictation_active = true;
   } else {
+    prv_quiet_release(sw);
     prv_dictation_error(sw, start_status);
   }
 #else

@@ -89,6 +89,7 @@ function updateResponseLanguage(session, value) {
         "tr_TR": "Türkçe",
         "zh_CN": "Simplified Chinese",
         "zh_TW": "Traditional Chinese",
+        "zu-ZA": "IsiZulu",
         "zu_ZA": "IsiZulu"
     }
     if (value === 'auto') {
@@ -153,11 +154,12 @@ function updateQuickLaunchBehaviour(session, value) {
 }
 
 function updateConfirmPrompts(session, value) {
-    config.setSetting('CONFIRM_TRANSCRIPTS', value);
+    var enabled = !!value;
+    config.setSetting('CONFIRM_TRANSCRIPTS', enabled);
     session.enqueue({
-        'CONFIRM_TRANSCRIPTS': value
+        'CONFIRM_TRANSCRIPTS': enabled
     });
-    if (value) {
+    if (enabled) {
         return 'prompt confirmation to on';
     } else {
         return 'prompt confirmation to off';
@@ -168,6 +170,9 @@ exports.updateSettings = function(session, message, callback) {
     console.log("Updating settings...");
     var summaries = [];
     for (var key in message) {
+        if (!Object.prototype.hasOwnProperty.call(message, key) || key === 'action') {
+            continue;
+        }
         summaries.push(settingUpdater(session, key, message[key]));
     }
     var summary = summaries.filter(function(s) { return !!s; }).join(", ");

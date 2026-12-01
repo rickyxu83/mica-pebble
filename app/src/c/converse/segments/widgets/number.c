@@ -15,6 +15,7 @@
  */
 
 #include "number.h"
+#include "../../../util/fonts.h"
 #include "../../../util/memory/sdk.h"
 
 typedef struct {
@@ -52,12 +53,16 @@ void number_widget_update(NumberWidget* layer) {
 }
 
 bool prv_is_sufficiently_numeric(const char* text) {
+  if (!text || text[0] == '\0') {
+    return false;
+  }
   for (int i = 0; text[i] != '\0'; i++) {
     char c = text[i];
     if (c >= '0' && c <= '9') {
       continue;
     }
-    if (c == '.' || c == ',' || c == '-' || c == '/' || c == ' ' || c == ':') {
+    // LECO numeric fonts only provide digits, '.', ' ', and ':'.
+    if (c == '.' || c == ' ' || c == ':') {
       continue;
     }
     return false;
@@ -68,13 +73,15 @@ bool prv_is_sufficiently_numeric(const char* text) {
 static void prv_choose_font(Layer *layer) {
   NumberWidgetData *data = layer_get_data(layer);
   ConversationWidgetNumber *widget = &conversation_entry_get_widget(data->entry)->widget.number;
+  const FontsConfig *fonts = fonts_get_config();
   GRect bounds = layer_get_bounds(layer);
   GRect inset_bounds = grect_inset(bounds, GEdgeInsets(0, 5));
 
+  data->fallback_mode = false;
   GSize size;
   if (!prv_is_sufficiently_numeric(widget->number)) {
     data->fallback_mode = true;
-    data->number_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+    data->number_font = fonts->title_font;
     size = graphics_text_layout_get_content_size(widget->number, data->number_font, GRect(0, 0, inset_bounds.size.w, bounds.size.h + 100), GTextOverflowModeWordWrap, GTextAlignmentLeft);
     data->number_height = size.h;
   } else {
@@ -91,7 +98,7 @@ static void prv_choose_font(Layer *layer) {
         size = graphics_text_layout_get_content_size(widget->number, data->number_font, GRect(0, 0, bounds.size.w + 100, bounds.size.h), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
         if (size.w > inset_bounds.size.w) {
           data->fallback_mode = true;
-          data->number_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+          data->number_font = fonts->title_font;
           size = graphics_text_layout_get_content_size(widget->number, data->number_font, GRect(0, 0, inset_bounds.size.w, bounds.size.h + 100), GTextOverflowModeWordWrap, GTextAlignmentLeft);
           data->number_height = size.h;
         }
@@ -104,7 +111,7 @@ static void prv_choose_font(Layer *layer) {
     if (data->fallback_mode) {
       data->unit_offset = -1;
     } else {
-      GSize unit_size = graphics_text_layout_get_content_size(widget->unit, fonts_get_system_font(FONT_KEY_GOTHIC_24), GRect(0, 0, bounds.size.w + 100, bounds.size.h), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+      GSize unit_size = graphics_text_layout_get_content_size(widget->unit, fonts->text_font, GRect(0, 0, bounds.size.w + 100, bounds.size.h), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
       if (size.w + unit_size.w + 3 <= inset_bounds.size.w) {
         data->unit_offset = size.w + 3;
       } else {
@@ -113,7 +120,7 @@ static void prv_choose_font(Layer *layer) {
     }
 
     if (data->unit_offset == -1) {
-      total_height += 24;
+      total_height += fonts->text_font_cap + 10;
     }
   }
   GRect frame = layer_get_frame(layer);
@@ -124,6 +131,7 @@ static void prv_choose_font(Layer *layer) {
 static void prv_layer_update(Layer *layer, GContext *ctx) {
   NumberWidgetData *data = layer_get_data(layer);
   ConversationWidgetNumber *widget = &conversation_entry_get_widget(data->entry)->widget.number;
+  const FontsConfig *fonts = fonts_get_config();
   GRect bounds = layer_get_bounds(layer);
   GRect inset_bounds = grect_inset(bounds, GEdgeInsets(0, 5));
   graphics_context_set_stroke_color(ctx, GColorBlack);
@@ -133,11 +141,14 @@ static void prv_layer_update(Layer *layer, GContext *ctx) {
   graphics_context_set_text_color(ctx, GColorBlack);
   graphics_draw_text(ctx, widget->number, data->number_font, inset_bounds, GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
   if (widget->unit) {
-    GRect unit_rect = GRect(inset_bounds.origin.x, inset_bounds.origin.y + data->number_height, inset_bounds.size.w, 20);
+    int16_t unit_h = fonts->text_font_cap + 10;
+    GRect unit_rect = GRect(inset_bounds.origin.x, inset_bounds.origin.y + data->number_height, inset_bounds.size.w, unit_h);
     if (data->unit_offset > -1) {
+      int16_t inline_y = data->number_height - unit_h;
       unit_rect.origin.x = inset_bounds.origin.x + data->unit_offset;
-      unit_rect.origin.y = data->number_height - 24;
+      unit_rect.origin.y = inline_y < 0 ? 0 : inline_y;
+      unit_rect.size.w = inset_bounds.size.w - data->unit_offset;
     }
-    graphics_draw_text(ctx, widget->unit, fonts_get_system_font(FONT_KEY_GOTHIC_24), unit_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    graphics_draw_text(ctx, widget->unit, fonts->text_font, unit_rect, GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
   }
 }

@@ -20,10 +20,19 @@ var watchTools = require('./watch_tools');
 var diagnostics = require('./diagnostics');
 
 var COMPANION_SEEN_KEY = 'androidCompanionSeenAt';
-var COMPANION_CLAIM_PREFIX = 'androidCompanionClaimed:';
 var COMPANION_RECENT_MS = 15000;
 var COMPANION_CLAIM_MS = 60000;
 var AUTOMATIC_COMPANION_WAIT_MS = 5000;
+var claimedRequests = {};
+
+function pruneClaims(now) {
+    for (var id in claimedRequests) {
+        if (Object.prototype.hasOwnProperty.call(claimedRequests, id) &&
+            now - claimedRequests[id] >= COMPANION_CLAIM_MS) {
+            delete claimedRequests[id];
+        }
+    }
+}
 
 function isAndroidCompanionAvailable() {
     var seenAt = parseInt(localStorage.getItem(COMPANION_SEEN_KEY), 10);
@@ -48,15 +57,23 @@ function isAndroidClaimedForRequest(requestId) {
     if (!normalized) {
         return false;
     }
-    var claimedAt = parseInt(localStorage.getItem(COMPANION_CLAIM_PREFIX + normalized), 10);
-    return !!claimedAt && Date.now() - claimedAt < COMPANION_CLAIM_MS;
+    var now = Date.now();
+    pruneClaims(now);
+    var claimedAt = claimedRequests[normalized];
+    return !!claimedAt && now - claimedAt < COMPANION_CLAIM_MS;
 }
 
 exports.recordAndroidCompanionSeen = function(requestId) {
-    localStorage.setItem(COMPANION_SEEN_KEY, Date.now());
+    var now = Date.now();
+    try {
+        localStorage.setItem(COMPANION_SEEN_KEY, String(now));
+    } catch (e) {
+        // Ignore storage errors.
+    }
     requestId = normalizeRequestId(requestId);
     if (requestId) {
-        localStorage.setItem(COMPANION_CLAIM_PREFIX + requestId, Date.now());
+        pruneClaims(now);
+        claimedRequests[requestId] = now;
     }
     console.log('Android companion heartbeat recorded' + (requestId ? ' for request ' + requestId : '') + '.');
 }

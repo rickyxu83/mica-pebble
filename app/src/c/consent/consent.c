@@ -144,6 +144,7 @@ static void prv_window_load(Window *window) {
   });
   scroll_layer_set_context(data->scroll_layer, window);
   data->app_message_handle = events_app_message_register_inbox_received(prv_app_message_handler, window);
+  prv_set_stage(window, STAGE_LLM_WARNING);
 }
 
 static void prv_click_config_provider(void *context) {
@@ -153,11 +154,19 @@ static void prv_click_config_provider(void *context) {
 
 static void prv_window_appear(Window *window) {
   mica_page_apply_background(window);
-  prv_set_stage(window, STAGE_LLM_WARNING);
 }
 
 static void prv_window_unload(Window *window) {
+  mica_transition_cancel_for_window(window);
   ConsentWindowData* data = window_get_user_data(window);
+  if (data->app_message_handle) {
+    events_app_message_unsubscribe(data->app_message_handle);
+    data->app_message_handle = NULL;
+  }
+  if (data->current_text) {
+    free(data->current_text);
+    data->current_text = NULL;
+  }
   scroll_layer_destroy(data->scroll_layer);
   text_layer_destroy(data->title_layer);
   text_layer_destroy(data->text_layer);
@@ -165,6 +174,7 @@ static void prv_window_unload(Window *window) {
   bitmap_layer_destroy(data->select_indicator_layer);
   layer_destroy(data->content_indicator_layer);
   free(data);
+  window_destroy(window);
 }
 
 static void prv_set_stage(Window* window, int stage) {
@@ -243,8 +253,8 @@ static void prv_select_click_handler(ClickRecognizerRef recognizer, void *contex
 static void prv_present_consent_menu(Window* window) {
   ConsentWindowData* data = window_get_user_data(window);
   ActionMenuLevel* root_level = baction_menu_level_create(2);
-  action_menu_level_add_action(root_level, "Allow", prv_consent_menu_select_callback, (void *)true);
-  action_menu_level_add_action(root_level, "Deny", prv_consent_menu_select_callback, (void *)false);
+  action_menu_level_add_action(root_level, S(STR_ALLOW), prv_consent_menu_select_callback, (void *)true);
+  action_menu_level_add_action(root_level, S(STR_DENY), prv_consent_menu_select_callback, (void *)false);
   ActionMenuConfig config = (ActionMenuConfig) {
     .root_level = root_level,
     .colors = {
@@ -266,9 +276,20 @@ static void prv_consent_menu_select_callback(ActionMenu *action_menu, const Acti
   action_menu_freeze(action_menu);
   // We need to inform the phone of the user's choice.
   DictionaryIterator *iter;
-  app_message_outbox_begin(&iter);
+  AppMessageResult res = app_message_outbox_begin(&iter);
+  if (res != APP_MSG_OK || !iter) {
+    BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Failed to open outbox for location consent: %d", res);
+    data->expected_app_response = 0;
+    action_menu_unfreeze(action_menu);
+    return;
+  }
   dict_write_int16(iter, MESSAGE_KEY_LOCATION_ENABLED, choice);
-  app_message_outbox_send();
+  res = app_message_outbox_send();
+  if (res != APP_MSG_OK) {
+    BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Failed to send location consent: %d", res);
+    data->expected_app_response = 0;
+    action_menu_unfreeze(action_menu);
+  }
 }
 
 static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
@@ -284,8 +305,12 @@ static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
   }
   data->expected_app_response = 0;
   BOBBY_LOG(APP_LOG_LEVEL_INFO, "Got location enabled reply, dismissing dialog.");
-  events_app_message_unsubscribe(data->app_message_handle);
-  bool location_enabled = tuple->value->int16;
+  if (data->app_message_handle) {
+    events_app_message_unsubscribe(data->app_message_handle);
+    data->app_message_handle = NULL;
+  }
+  bool location_enabled = tuple->length == 1 ? (tuple->value->uint8 != 0) :
+      (tuple->length == 2 ? (tuple->value->uint16 != 0) : (tuple->value->uint32 != 0));
   persist_write_bool(PERSIST_KEY_LOCATION_ENABLED, location_enabled);
   prv_mark_consents_complete();
   RootWindow *root_window = root_window_create();

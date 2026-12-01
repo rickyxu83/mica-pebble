@@ -5,9 +5,9 @@ A multi-provider AI assistant for Pebble.
 Uses your own API keys. No Mica helper service or subscription.
 Android enhanced mode is optional when available.
 
-## 作者
+## Author
 rickyxu83
-Mica 的作者与维护者。
+Author and maintainer of Mica.
 
 ## Mica
 Based on Billy by Thomas Bolger and Bobby / Tiny Assistant by the Rebble and Pebble community. Modified for Mica with multi-provider support and custom OpenAI-compatible endpoints.

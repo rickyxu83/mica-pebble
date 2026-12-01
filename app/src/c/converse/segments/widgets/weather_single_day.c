@@ -64,7 +64,7 @@ static void prv_layer_update(Layer *layer, GContext *ctx) {
   top += fonts->title_font_cap * 1.5;
   graphics_draw_text(ctx, widget->day, fonts->small_font, GRect(5, top, bounds.size.w, fonts->small_font_cap * 2), GTextOverflowModeFill, GTextAlignmentLeft, NULL);
   top += fonts->small_font_cap * 1.75;
-  graphics_draw_text(ctx, data->temp_summary, fonts_get_system_font(FONT_KEY_LECO_20_BOLD_NUMBERS), GRect(5, top, bounds.size.w, 50), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  graphics_draw_text(ctx, data->temp_summary, fonts->title_font, GRect(5, top, bounds.size.w, 50), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
   top += 40;
   graphics_draw_text(ctx, widget->summary, fonts->small_font, GRect(5, top, bounds.size.w - 10, fonts->small_font_cap * 2), GTextOverflowModeFill, GTextAlignmentRight, NULL);
   top += fonts->small_font_cap * 1.5;

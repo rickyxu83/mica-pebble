@@ -74,12 +74,34 @@ typedef struct {
 
 static SegmentType prv_get_segment_type(ConversationEntry* entry);
 
+#define ASSISTANT_LABEL_OFFSET 24
+
+static void prv_segment_update_proc(Layer *layer, GContext *ctx) {
+  SegmentLayerData *data = layer_get_data(layer);
+  if (!data || !data->assistant_label_layer) {
+    return;
+  }
+  const GRect bounds = layer_get_bounds(layer);
+  // Outlined [RX] badge matching RootWindow's [SQL] badge style
+  const GRect rx_pill = GRect(8, 4, 26, 15);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 1);
+  graphics_draw_round_rect(ctx, rx_pill, 3);
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, "RX", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+      GRect(rx_pill.origin.x, rx_pill.origin.y - 1, rx_pill.size.w, 16),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, GRect(8, ASSISTANT_LABEL_OFFSET - 3, bounds.size.w - 16, 1), 0, GCornerNone);
+}
+
 SegmentLayer* segment_layer_create(GRect rect, ConversationEntry* entry, bool assistant_label) {
   Layer* layer = blayer_create_with_data(rect, sizeof(SegmentLayerData));
   SegmentLayerData* data = layer_get_data(layer);
-  const FontsConfig *fonts = fonts_get_config();
   data->entry = entry;
   data->type = prv_get_segment_type(entry);
+  layer_set_update_proc(layer, prv_segment_update_proc);
   GRect child_frame = GRect(0, 0, rect.size.w, rect.size.h);
 #if defined(PBL_ROUND)
   // Text layers apply their own inner inset; offsetting both parent and child
@@ -89,16 +111,19 @@ SegmentLayer* segment_layer_create(GRect rect, ConversationEntry* entry, bool as
   }
 #endif
   if (assistant_label) {
-    data->assistant_label_layer = btext_layer_create(GRect(5, 0, rect.size.w, fonts->small_font_cap * 2.25));
-    text_layer_set_font(data->assistant_label_layer, fonts->small_font);
+    data->assistant_label_layer = btext_layer_create(GRect(39, 3, rect.size.w - 47, 16));
+    text_layer_set_background_color(data->assistant_label_layer, GColorClear);
+    text_layer_set_text_color(data->assistant_label_layer, GColorBlack);
+    text_layer_set_font(data->assistant_label_layer, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD));
     layer_add_child(layer, text_layer_get_layer(data->assistant_label_layer));
-    text_layer_set_text(data->assistant_label_layer, "Mica");
-    text_layer_set_text_alignment(data->assistant_label_layer, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft));
-    child_frame.origin.y = fonts->small_font_cap * 2.25;
-    child_frame.size.h -= fonts->small_font_cap * 2.25;
+    text_layer_set_text(data->assistant_label_layer, "MICA");
+    text_layer_set_text_alignment(data->assistant_label_layer, GTextAlignmentLeft);
+    child_frame.origin.y = ASSISTANT_LABEL_OFFSET;
+    child_frame.size.h -= ASSISTANT_LABEL_OFFSET;
   } else {
     data->assistant_label_layer = NULL;
   }
+  data->layer = NULL;
   switch (data->type) {
     case SegmentTypeNone:
       break;
@@ -132,11 +157,14 @@ SegmentLayer* segment_layer_create(GRect rect, ConversationEntry* entry, bool as
       break;
 #endif
   }
-  layer_add_child(layer, data->layer);
-  GSize child_size = layer_get_frame(data->layer).size;
+  GSize child_size = GSizeZero;
+  if (data->layer) {
+    layer_add_child(layer, data->layer);
+    child_size = layer_get_frame(data->layer).size;
+  }
   GRect final_size = GRect(rect.origin.x, rect.origin.y, rect.size.w, child_size.h);
   if (data->assistant_label_layer) {
-    final_size.size.h += fonts->small_font_cap * 2.25;
+    final_size.size.h += ASSISTANT_LABEL_OFFSET;
   }
   layer_set_frame(layer, final_size);
   return layer;
@@ -191,7 +219,6 @@ ConversationEntry* segment_layer_get_entry(SegmentLayer* layer) {
 
 void segment_layer_update(SegmentLayer* layer) {
   SegmentLayerData* data = layer_get_data(layer);
-  const FontsConfig *fonts = fonts_get_config();
   switch (data->type) {
     case SegmentTypeNone:
       break;
@@ -225,11 +252,14 @@ void segment_layer_update(SegmentLayer* layer) {
       break;
 #endif
   }
+  if (!data->layer) {
+    return;
+  }
   GSize child_size = layer_get_frame(data->layer).size;
   GPoint origin = layer_get_frame(layer).origin;
   GRect final_frame = GRect(origin.x, origin.y, layer_get_frame(layer).size.w, child_size.h);
   if (data->assistant_label_layer) {
-    final_frame.size.h += fonts->small_font_cap * 2.25;
+    final_frame.size.h += ASSISTANT_LABEL_OFFSET;
   }
   layer_set_frame(layer, final_frame);
 }

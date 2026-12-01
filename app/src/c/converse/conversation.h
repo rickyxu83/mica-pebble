@@ -114,7 +114,7 @@ typedef struct {
 } ConversationWidgetWeatherCurrent;
 
 typedef struct {
-  char day[4];
+  char day[16];
   int high;
   int low;
   int condition;

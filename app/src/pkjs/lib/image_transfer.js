@@ -37,8 +37,6 @@ ImageManager.prototype.sendImage = function(width, height, /* number[]*/ imageDa
             var start = i * CHUNK_SIZE;
             var end = Math.min(start + CHUNK_SIZE, imageData.length);
             var chunk = imageData.slice(start, end);
-            console.log(chunk.length);
-            console.log(JSON.stringify(chunk));
             messageQueue.enqueue({
                 IMAGE_ID: imageId,
                 IMAGE_CHUNK_OFFSET: start,

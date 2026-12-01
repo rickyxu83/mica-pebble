@@ -123,6 +123,19 @@ static void prv_transition_cleanup(void *context) {
   free(transition);
 }
 
+static void prv_lead_stopped(Animation *animation, bool finished,
+    void *context) {
+  MicaTransition *transition = context;
+  if (!transition || transition->cleaned) {
+    return;
+  }
+  if (transition->window && transition->lead_layer &&
+      window_stack_contains_window(transition->window)) {
+    layer_set_frame(transition->lead_layer, transition->lead_target);
+  }
+  transition->lead_layer = NULL;
+}
+
 static void prv_transition_stopped(Animation *animation, bool finished,
     void *context) {
   MicaTransition *transition = context;
@@ -130,22 +143,9 @@ static void prv_transition_stopped(Animation *animation, bool finished,
     return;
   }
   transition->cleaned = true;
-  // Stop the sibling animation (the one whose handler is not running);
-  // its stopped handler sees `cleaned` and returns immediately.
-  if (transition->root_pa &&
-      animation != property_animation_get_animation(transition->root_pa)) {
-    animation_unschedule(property_animation_get_animation(transition->root_pa));
-  }
-  if (transition->lead_pa &&
-      animation != property_animation_get_animation(transition->lead_pa)) {
+  if (transition->lead_pa) {
     animation_unschedule(property_animation_get_animation(transition->lead_pa));
   }
-  // Whatever happens, layers end at their resting frames: for an exit
-  // that is followed by an instant pop this is invisible, and for an
-  // exit that turns out not to pop (window no longer on top) it leaves
-  // the window exactly where it belongs. If the window already left the
-  // stack (e.g. a native Back pop during the entrance), its layers are
-  // gone or going — do not touch them.
   if (transition->window && window_stack_contains_window(transition->window)) {
     layer_set_frame(window_get_root_layer(transition->window),
         transition->root_target);
@@ -162,6 +162,23 @@ static void prv_transition_stopped(Animation *animation, bool finished,
   if (exiting && window && window_stack_get_top_window() == window) {
     window_stack_pop(false);
   }
+}
+
+void mica_transition_cancel_for_window(Window *window) {
+  if (!window || !s_active || s_active->window != window) {
+    return;
+  }
+  MicaTransition *transition = s_active;
+  transition->window = NULL;
+  transition->lead_layer = NULL;
+  transition->exiting = false;
+  if (transition->root_pa) {
+    animation_unschedule(property_animation_get_animation(transition->root_pa));
+  }
+}
+
+bool mica_transition_is_active_for_window(Window *window) {
+  return window && s_active && s_active->window == window && !s_active->cleaned;
 }
 
 // Finish the running transition instantly: unscheduling fires the
@@ -186,6 +203,14 @@ void mica_animate_window_push_colored(Window *window, GColor background) {
   s_pending_lead = NULL;
   window_stack_push(window, false);
 
+  if (window_stack_get_top_window() != window) {
+    // Another window was pushed synchronously during load/appear (e.g.
+    // system dictation): leave this window's root layer at its resting frame
+    // instead of sliding a covered window off-screen.
+    s_pending_lead = NULL;
+    return;
+  }
+
   Layer *root = window_get_root_layer(window);
   GRect target = layer_get_frame(root);
   GRect from = target;
@@ -193,6 +218,11 @@ void mica_animate_window_push_colored(Window *window, GColor background) {
   layer_set_frame(root, from);
 
   MicaTransition *transition = malloc(sizeof(MicaTransition));
+  if (!transition) {
+    layer_set_frame(root, target);
+    s_pending_lead = NULL;
+    return;
+  }
   memset(transition, 0, sizeof(MicaTransition));
   transition->window = window;
   transition->root_target = target;
@@ -227,7 +257,7 @@ void mica_animate_window_push_colored(Window *window, GColor background) {
     animation_set_duration(lead_animation, MICA_ENTER_MS);
     animation_set_custom_curve(lead_animation, mica_curve_settle_strong);
     animation_set_handlers(lead_animation, (AnimationHandlers) {
-      .stopped = prv_transition_stopped,
+      .stopped = prv_lead_stopped,
     }, transition);
     animation_set_delay(animation, MICA_LEAD_MS);
     animation_schedule(lead_animation);
@@ -254,6 +284,12 @@ void mica_animate_window_pop(Window *window) {
   to.origin.x += target.size.w;
 
   MicaTransition *transition = malloc(sizeof(MicaTransition));
+  if (!transition) {
+    if (window_stack_get_top_window() == window) {
+      window_stack_pop(false);
+    }
+    return;
+  }
   memset(transition, 0, sizeof(MicaTransition));
   transition->window = window;
   transition->root_target = target;

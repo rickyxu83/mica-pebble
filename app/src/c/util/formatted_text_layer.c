@@ -182,7 +182,8 @@ static void prv_fragment(FormattedTextLayerData *data) {
     fragment->text_length = 0;
     int hash_count = 0;
     bool hashing = true;
-    while (fragment->text[fragment->text_length] != '\n') {
+    while (fragment->text[fragment->text_length] != '\0' &&
+           fragment->text[fragment->text_length] != '\n') {
       if (hashing && fragment->text[fragment->text_length] == '#') {
         ++hash_count;
         ++fragment->text;
@@ -192,6 +193,9 @@ static void prv_fragment(FormattedTextLayerData *data) {
         hashing = false;
         ++fragment->text_length;
       }
+    }
+    if (fragment->text_length > data->largest_fragment_length) {
+      data->largest_fragment_length = fragment->text_length;
     }
     switch (hash_count) {
       case 1:

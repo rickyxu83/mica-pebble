@@ -11,18 +11,28 @@ const Module = require('module');
 // Stub modules that only exist inside the Pebble build. message_keys gets
 // fixed, distinct indices for the two array keys the alarm actions read.
 const KEY_INDICES = {GET_ALARM_RESULT: 1000, GET_ALARM_NAME: 2000};
+const mockKeys = new Proxy(Object.assign({}, KEY_INDICES), {get: function(t, prop) {
+    return Object.prototype.hasOwnProperty.call(t, prop) ? t[prop] : 0;
+}});
 const origLoad = Module._load;
 Module._load = function(request, parent, isMain) {
     if (request === 'message_keys') {
-        return new Proxy({}, {get: function(t, prop) {
-            return Object.prototype.hasOwnProperty.call(KEY_INDICES, prop) ? KEY_INDICES[prop] : 0;
-        }});
+        return mockKeys;
     }
     if (request === 'package.json') {
         return {version: '0.3.6'};
     }
     return origLoad.apply(this, arguments);
 };
+if (typeof Bun !== 'undefined' && Bun.plugin) {
+    Bun.plugin({
+        name: 'pebble-test-mocks',
+        setup(build) {
+            build.module('message_keys', () => ({exports: mockKeys, loader: 'object'}));
+            build.module('package.json', () => ({exports: {version: '0.3.6'}, loader: 'object'}));
+        }
+    });
+}
 
 // In-memory localStorage with location consent granted.
 const store = {'clay-settings': JSON.stringify({LOCATION_ENABLED: true})};
@@ -144,7 +154,7 @@ ok('alarm tomorrow 8', m && m.kind === 'alarm' && m.at.getDate() === 28 && m.at.
 m = match('7点半叫我');
 ok('alarm today 7:30', m && m.kind === 'alarm' && m.at.getDate() === 27 && m.at.getHours() === 7 && m.at.getMinutes() === 30);
 m = match('下午3点提醒我开会');
-ok('alarm pm', m && m.kind === 'alarm' && m.at.getHours() === 15 && m.name === '开会');
+ok('reminder pm not alarm', m && m.kind === 'reminder' && m.at.getHours() === 15 && m.title === '开会');
 m = match('1点叫我');
 ok('alarm past rolls to tomorrow', m && m.kind === 'alarm' && m.at.getDate() === 28 && m.at.getHours() === 1);
 m = match('每天早上7点叫我');
@@ -154,7 +164,31 @@ ok('alarm weekdays', m && m.kind === 'alarm' && m.repeat === 31 && m.at.getHours
 m = match('每周一9点提醒我交周报');
 ok('alarm weekly mon', m && m.kind === 'alarm' && m.repeat === 1 && m.at.getDate() === 30 && m.at.getHours() === 9);
 m = match('下周三10点提醒我开会');
-ok('alarm next wed one-shot', m && m.kind === 'alarm' && m.repeat === 0 && m.at.getDate() === 9);
+ok('reminder next wed one-shot', m && m.kind === 'reminder' && m.at.getMonth() === 11 && m.at.getDate() === 2 && m.title === '开会');
+// Explicit reminder phrasing + clock time -> Timeline reminder, never a
+// watch alarm (jian, 2026-11-30). NOW is Fri 2026-11-27 01:30, so a bare
+// 7点 is later today.
+m = match('7点钟提醒我切牛肉');
+ok('reminder beef clock-first', m && m.kind === 'reminder' && m.at.getDate() === 27 && m.at.getHours() === 7 && m.at.getMinutes() === 0 && m.title === '切牛肉');
+m = match('提醒我7点切牛肉');
+ok('reminder beef reminder-first', m && m.kind === 'reminder' && m.at.getHours() === 7 && m.title === '切牛肉');
+m = match('7点提醒一下切牛肉');
+ok('reminder tixingyixia', m && m.kind === 'reminder' && m.title === '切牛肉');
+m = match('明天7点提醒我开会');
+ok('reminder tomorrow', m && m.kind === 'reminder' && m.at.getDate() === 28 && m.at.getHours() === 7 && m.title === '开会');
+m = match('提醒我下午3点开会');
+ok('reminder pm reminder-first', m && m.kind === 'reminder' && m.at.getHours() === 15 && m.title === '开会');
+// Recurring reminder phrasing stays a recurring alarm: Timeline
+// reminders are one-shot only.
+m = match('每天7点提醒我吃药');
+ok('recurring reminder phrase stays alarm', m && m.kind === 'alarm' && m.repeat === 127 && m.name === '吃药');
+// Explicit alarm phrasing still wins over the reminder rule.
+m = match('7点提醒我设个闹钟');
+ok('explicit alarm word stays alarm', m && m.kind === 'alarm');
+m = match('9点一刻叫我');
+ok('alarm quarter past', m && m.kind === 'alarm' && m.at.getHours() === 9 && m.at.getMinutes() === 15);
+m = match('定个9点1个闹钟');
+ok('alarm classifier not parsed as minute', m && m.kind === 'alarm' && m.at.getHours() === 9 && m.at.getMinutes() === 0);
 m = match('帮我设置9点半的闹钟');
 ok('alarm 9:30 set phrasing', m && m.kind === 'alarm' && m.at.getHours() === 9 && m.at.getMinutes() === 30);
 m = match('设置9点30的闹钟');
@@ -189,6 +223,12 @@ m = match('找手机');
 ok('find phone', m && m.kind === 'plugin' && m.action === 'ring' && m.plugin === intents.FIND_MY_PHONE);
 m = match('找到了手机');
 ok('stop phone', m && m.kind === 'plugin' && m.action === 'stop');
+m = match('取消找手机');
+ok('cancel find phone', m && m.kind === 'plugin' && m.action === 'stop');
+m = match('停止响铃');
+ok('stop ringing', m && m.kind === 'plugin' && m.action === 'stop');
+m = match('取消响铃');
+ok('cancel ringing', m && m.kind === 'plugin' && m.action === 'stop');
 m = match('暂停音乐');
 ok('music pause', m && m.kind === 'plugin' && m.action === 'set_playing' && m.args.on === false);
 m = match('播放音乐');
@@ -221,7 +261,10 @@ m = match('看看我昨晚的睡眠');
 ok('coach metric look', m && m.kind === 'coach' && m.brief === false);
 
 // Misses: these must keep flowing to the AI.
-['帮我写一首诗', '北京明天天气怎么样', '什么是番茄工作法', '8点开会', '定个闹钟',
+['帮我写一首诗', '北京明天天气怎么样', '厦门天气怎么样', '苏州天气',
+ '明天早上9点北京天气怎么样', '明天8点的飞机来得及吗', '取消提醒',
+ '设明天7点和8点的闹钟', '定7:00和7:30的闹钟',
+ '什么是番茄工作法', '8点开会', '定个闹钟',
  '提醒我明天去银行', '讲个笑话', '翻译一下这句话',
  '什么是心率变异性', '高血压怎么办', '心率多少正常', '如何保持健康',
  '健康饮食有什么好处'].forEach(function(text) {
@@ -279,7 +322,7 @@ function tick(ms) {
     alarmListResponder = () => ({});
     assert.strictEqual(localActions.tryHandle({PROMPT: '定个10分钟的计时器'}), true);
     await tick(50);
-    ok('exec timer sent', sentMessages.some(m2 => m2.SET_ALARM_TIME === 600 && m2.SET_ALARM_IS_TIMER === true));
+    ok('exec timer sent', sentMessages.some(m2 => m2.SET_ALARM_TIME === 600 && (m2.SET_ALARM_IS_TIMER === 1 || m2.SET_ALARM_IS_TIMER === true)));
     ok('exec timer reply', chatText().indexOf('计时器已开始：10 分钟') >= 0);
 
     // Recurring alarm carries SET_ALARM_REPEAT.
@@ -309,7 +352,7 @@ function tick(ms) {
     await tick(50);
     ok('exec plugin call', invokeCalls.length === 1 && invokeCalls[0].plugin === intents.FIND_MY_PHONE &&
         invokeCalls[0].action === 'ring');
-    ok('exec plugin reply', chatText().indexOf('正在让手机响铃') >= 0);
+    ok('exec plugin reply', chatText().indexOf('正在让手机响铃') >= 0 && chatText().indexOf('。。') === -1);
 
     // Weather: first ask fetches, second ask is served from the cache.
     location.update();
@@ -341,6 +384,15 @@ function tick(ms) {
     assert.strictEqual(localActions.tryHandle({PROMPT: '我昨晚睡得怎么样'}), true);
     await tick(3200);
     ok('exec coach no-data reply', chatText().indexOf('读不到健康数据') >= 0);
+
+    // Reminder phrase end-to-end: a Timeline reminder is set and NO
+    // watch alarm frames go on the wire.
+    resetCapture();
+    assert.strictEqual(localActions.tryHandle({PROMPT: '7点钟提醒我切牛肉'}), true);
+    await tick(80);
+    ok('exec reminder no alarm frames', !sentMessages.some(m2 => 'SET_ALARM_TIME' in m2));
+    ok('exec reminder was set', sentMessages.some(m2 => 'ACTION_REMINDER_WAS_SET' in m2));
+    ok('exec reminder reply', chatText().indexOf('提醒已设') >= 0 && chatText().indexOf('切牛肉') >= 0);
 
     // A plain question is NOT handled locally.
     resetCapture();

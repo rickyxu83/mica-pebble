@@ -8,9 +8,17 @@
 
 var config = require('../../config');
 
-var API_URL = require('../../config').getSetting('CLAUDE_BASE_URL', '') || 'https://api.anthropic.com/v1/messages';
+function isChinese() {
+    return String(config.getSetting('UI_LANGUAGE', '1')) !== '0';
+}
+
 var API_VERSION = '2023-06-01';
 var REQUEST_TIMEOUT_MS = 60000;
+
+function getApiUrl() {
+    var base = String(config.getSetting('CLAUDE_BASE_URL', '') || '').replace(/^\s+|\s+$/g, '');
+    return base || 'https://api.anthropic.com/v1/messages';
+}
 
 function extractText(content) {
     if (typeof content === 'string') {
@@ -42,12 +50,8 @@ function buildMessages(input) {
             return;
         }
         if (item.role === 'user' || item.role === 'assistant') {
-            // Native message from our own historyItems. Convert content blocks.
-            if (typeof item.content === 'string') {
-                messages.push(item);
-            } else {
-                messages.push(item);
-            }
+            // Native message from our own historyItems.
+            messages.push(item);
             return;
         }
         if (item.type === 'user_input') {
@@ -59,14 +63,23 @@ function buildMessages(input) {
             return;
         }
         if (item.type === 'function_result') {
-            messages.push({
-                role: 'user',
-                content: [{
-                    type: 'tool_result',
-                    tool_use_id: item.call_id || item.name,
-                    content: resultToText(item.result)
-                }]
-            });
+            var block = {
+                type: 'tool_result',
+                tool_use_id: item.call_id || item.name,
+                content: resultToText(item.result)
+            };
+            var prev = messages.length > 0 ? messages[messages.length - 1] : null;
+            if (prev && prev.role === 'user' && Array.isArray(prev.content) &&
+                prev.content.length > 0 && prev.content[0].type === 'tool_result') {
+                // Anthropic requires all tool_result blocks for parallel tool calls
+                // to live in a single user message.
+                prev.content.push(block);
+            } else {
+                messages.push({
+                    role: 'user',
+                    content: [block]
+                });
+            }
             return;
         }
         if (item.type === 'function_call') {
@@ -138,12 +151,12 @@ function parseError(status, responseText, model) {
     }
     message = String(message || 'unknown error');
     if (status === 404) {
-        message += '。接口地址或模型名不对，请检查设置中的端点和模型。';
+        message += isChinese() ? '。接口地址或模型名不对，请检查设置中的端点和模型。' : '. The endpoint or model name looks wrong — check the endpoint and model in Settings.';
     }
     if (message.length > 220) {
         message = message.substring(0, 217) + '...';
     }
-    var err = new Error('Claude ' + model + ' 请求失败 (' + status + '): ' + message);
+    var err = new Error('Claude ' + model + (isChinese() ? ' 请求失败 (' : ' request failed (') + status + '): ' + message);
     err.status = status;
     return err;
 }
@@ -178,32 +191,41 @@ exports.generate = function(input, options, callback) {
         finished = true;
         callback(err, value);
     }
-    req.open('POST', API_URL, true);
-    req.timeout = REQUEST_TIMEOUT_MS;
-    req.setRequestHeader('Content-Type', 'application/json');
-    req.setRequestHeader('x-api-key', apiKey);
-    req.setRequestHeader('anthropic-version', API_VERSION);
-    // Required for browser/WebView-originated requests (PKJS runs in a WebView).
-    req.setRequestHeader('anthropic-dangerous-direct-browser-access', 'true');
-    req.onload = function() {
-        if (req.readyState !== 4) {
-            return;
-        }
-        if (req.status < 200 || req.status >= 300) {
-            finish(parseError(req.status, req.responseText, model));
-            return;
-        }
-        try {
-            finish(null, parseResponse(JSON.parse(req.responseText)));
-        } catch (e) {
-            finish(e);
-        }
-    };
-    req.onerror = function() {
-        finish(new Error('Could not reach api.anthropic.com. Check network.'));
-    };
-    req.ontimeout = function() {
-        finish(new Error('Claude ' + model + ' timed out. Please try again.'));
-    };
-    req.send(JSON.stringify(body));
+    var url = getApiUrl();
+    if (!/^https?:\/\//i.test(url)) {
+        finish(new Error('Invalid Claude endpoint URL: ' + url));
+        return;
+    }
+    try {
+        req.open('POST', url, true);
+        req.timeout = REQUEST_TIMEOUT_MS;
+        req.setRequestHeader('Content-Type', 'application/json');
+        req.setRequestHeader('x-api-key', apiKey);
+        req.setRequestHeader('anthropic-version', API_VERSION);
+        // Required for browser/WebView-originated requests (PKJS runs in a WebView).
+        req.setRequestHeader('anthropic-dangerous-direct-browser-access', 'true');
+        req.onload = function() {
+            if (req.readyState !== 4) {
+                return;
+            }
+            if (req.status < 200 || req.status >= 300) {
+                finish(parseError(req.status, req.responseText, model));
+                return;
+            }
+            try {
+                finish(null, parseResponse(JSON.parse(req.responseText)));
+            } catch (e) {
+                finish(e);
+            }
+        };
+        req.onerror = function() {
+            finish(new Error('Could not reach Claude endpoint. Check network.'));
+        };
+        req.ontimeout = function() {
+            finish(new Error('Claude ' + model + ' timed out. Please try again.'));
+        };
+        req.send(JSON.stringify(body));
+    } catch (e) {
+        finish(e);
+    }
 };

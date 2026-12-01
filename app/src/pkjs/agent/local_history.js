@@ -16,7 +16,9 @@
  */
 
 var PREFIX = 'billy-local-thread:';
+var INDEX_KEY = 'billy-local-threads-index';
 var MAX_TURNS = 6;
+var MAX_THREADS = 20;
 
 function randomHex(count) {
     var out = '';
@@ -49,12 +51,37 @@ function load(threadId) {
     }
 }
 
+function trackThread(threadId) {
+    try {
+        var raw = localStorage.getItem(INDEX_KEY);
+        var ids = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(ids)) {
+            ids = [];
+        }
+        var existingIdx = ids.indexOf(threadId);
+        if (existingIdx >= 0) {
+            ids.splice(existingIdx, 1);
+        }
+        ids.push(threadId);
+        while (ids.length > MAX_THREADS) {
+            var evicted = ids.shift();
+            if (evicted) {
+                localStorage.removeItem(PREFIX + evicted);
+            }
+        }
+        localStorage.setItem(INDEX_KEY, JSON.stringify(ids));
+    } catch (e) {
+        // Best-effort pruning.
+    }
+}
+
 function save(threadId, turns) {
     if (!threadId) {
         return;
     }
     try {
         localStorage.setItem(PREFIX + threadId, JSON.stringify(turns.slice(-MAX_TURNS)));
+        trackThread(threadId);
     } catch (e) {
         console.log('Failed to save local thread: ' + e.message);
     }

@@ -15,6 +15,8 @@
  */
 
 var MAX_BYTES_IN_FLIGHT = 400;
+var MAX_MESSAGES_IN_FLIGHT = 6;
+var MAX_SEND_RETRIES = 2;
 
 function MessageQueue() {
     this.queue = [];
@@ -23,20 +25,38 @@ function MessageQueue() {
     this.bytesInFlight = 0;
 }
 
+function utf8ByteLength(str) {
+    var bytes = 0;
+    for (var i = 0; i < str.length; i++) {
+        var code = str.charCodeAt(i);
+        if (code < 0x80) {
+            bytes += 1;
+        } else if (code < 0x800) {
+            bytes += 2;
+        } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < str.length) {
+            bytes += 4;
+            i++;
+        } else {
+            bytes += 3;
+        }
+    }
+    return bytes;
+}
+
 function countBytes(message) {
     var bytes = 0;
     for (var key in message) {
         if (message.hasOwnProperty(key)) {
             var value = message[key];
             if (typeof value === 'string') {
-                bytes += value.length;
+                bytes += utf8ByteLength(value);
             } else if (typeof value === 'number') {
                 bytes += 4; // 4 bytes for numbers
             } else if (typeof value == 'boolean') {
                 bytes += 1; // 1 byte for boolean
             } else if (Array.isArray(value)) {
                 bytes += value.length; // 1 byte per array element
-            } else if (value instanceof Uint8Array) {
+            } else if (typeof Uint8Array !== 'undefined' && value instanceof Uint8Array) {
                 bytes += value.length; // 1 byte per array element
             }
             bytes += 12; // space for some overhead for the key.
@@ -61,45 +81,60 @@ MessageQueue.prototype.enqueue = function(message) {
     if (this.log) {
         this.log.push(message);
     }
-    this.queue.push(message);
-    if (this.messagesInFlight < 6 && this.bytesInFlight < MAX_BYTES_IN_FLIGHT) {
-        console.log('sending immediately, messages in flight: ' + this.messagesInFlight + ', bytes in flight: ' + this.bytesInFlight);
+    this.queue.push({payload: message, attempts: 0});
+    this.pump();
+}
+
+MessageQueue.prototype.pump = function() {
+    if (this.queue.length > 0 && this.messagesInFlight < MAX_MESSAGES_IN_FLIGHT && this.bytesInFlight < MAX_BYTES_IN_FLIGHT) {
         this.dequeue();
-    } else {
-        console.log('enqueued, queue length: ' + this.queue.length + ', bytes: ' + this.bytesInFlight);
     }
 }
 
 MessageQueue.prototype.dequeue = function() {
-    var m = this.queue.shift();
+    if (this.queue.length === 0) {
+        return;
+    }
+    var item = this.queue.shift();
+    var m = item.payload;
     var mSize = countBytes(m);
-    console.log('sending message, remaining: ' + this.queue.length + ', bytes in flight: ' + this.bytesInFlight);
     this.messagesInFlight++;
     this.bytesInFlight += mSize;
-    Pebble.sendAppMessage(m, (function() {
-        this.messagesInFlight--;
-        this.bytesInFlight -= mSize;
-        console.log('sent successfully');
-        if (this.queue.length > 0) {
-            if (this.bytesInFlight > MAX_BYTES_IN_FLIGHT) {
-                console.log('still too many bytes in flight (' + this.bytesInFlight + '), waiting');
-            } else {
-                console.log('next');
-                this.dequeue();
-            }
-        } else {
-            console.log('done');
+    var self = this;
+    var settled = false;
+    function onDone(success) {
+        if (settled) {
+            return;
         }
-    }).bind(this), (function() {
-        this.messagesInFlight--;
-        this.bytesInFlight -= mSize;
-        console.log('failed, message lost. carrying on shortly.');
-        setTimeout(function() {
-            if (this.queue.length > 0) {
-                this.dequeue();
+        settled = true;
+        self.messagesInFlight = Math.max(0, self.messagesInFlight - 1);
+        self.bytesInFlight = Math.max(0, self.bytesInFlight - mSize);
+        if (success) {
+            self.pump();
+        } else {
+            if (item.attempts < MAX_SEND_RETRIES) {
+                item.attempts++;
+                self.queue.unshift(item);
+            } else {
+                console.log('AppMessage dropped after retries.');
             }
-        }.bind(this), 10);
-    }).bind(this));
+            setTimeout(function() {
+                self.pump();
+            }, 50 * (item.attempts || 1));
+        }
+    }
+    try {
+        Pebble.sendAppMessage(m, function() {
+            onDone(true);
+        }, function() {
+            onDone(false);
+        });
+    } catch (e) {
+        console.log('Pebble.sendAppMessage threw: ' + (e && e.message ? e.message : e));
+        self.messagesInFlight = Math.max(0, self.messagesInFlight - 1);
+        self.bytesInFlight = Math.max(0, self.bytesInFlight - mSize);
+        self.pump();
+    }
 }
 
 exports.Queue = new MessageQueue();

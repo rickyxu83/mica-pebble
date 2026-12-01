@@ -21,7 +21,7 @@
 #include <@rebble/linked-list/linked-list.h>
 
 static LinkedRoot *s_callback_list = NULL;
-int s_max_priority = 0;
+static int s_max_priority = 0;
 
 typedef struct {
   MemoryPressureHandler handler;
@@ -37,12 +37,30 @@ void memory_pressure_init() {
   s_callback_list = linked_list_create_root();
 }
 
+static bool prv_free_entry_callback(void *object, void *context) {
+  free(object);
+  return true;
+}
+
 void memory_pressure_deinit() {
+  if (!s_callback_list) {
+    return;
+  }
+  linked_list_foreach(s_callback_list, prv_free_entry_callback, NULL);
   linked_list_clear(s_callback_list);
+  free(s_callback_list);
+  s_callback_list = NULL;
+  s_max_priority = 0;
 }
 
 void memory_pressure_register_callback(MemoryPressureHandler handler, int priority, void *context) {
+  if (!s_callback_list) {
+    return;
+  }
   MemoryPressureCallbackEntry *entry = malloc(sizeof(MemoryPressureCallbackEntry));
+  if (!entry) {
+    return;
+  }
   entry->handler = handler;
   entry->priority = priority;
   entry->context = context;
@@ -54,6 +72,9 @@ void memory_pressure_register_callback(MemoryPressureHandler handler, int priori
 }
 
 void memory_pressure_unregister_callback(MemoryPressureHandler handler) {
+  if (!s_callback_list) {
+    return;
+  }
   int idx = linked_list_find_compare(s_callback_list, handler, prv_entry_compare);
   if (idx == -1) {
     return;
@@ -92,8 +113,8 @@ bool memory_pressure_try_free() {
 }
 
 static bool prv_entry_compare(void *object1, void *object2) {
-  MemoryPressureCallbackEntry *entry = object1;
-  return entry->handler == object2;
+  MemoryPressureCallbackEntry *entry = object2;
+  return entry->handler == object1;
 }
 
 static void prv_update_max_priority() {

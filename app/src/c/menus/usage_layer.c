@@ -39,6 +39,11 @@ void usage_layer_destroy(UsageLayer* layer) {
 
 void usage_layer_set_percentage(UsageLayer* layer, int16_t percentage) {
   UsageLayerData* data = layer_get_data(layer);
+  if (percentage < 0) {
+    percentage = 0;
+  } else if (percentage > PERCENTAGE_MAX) {
+    percentage = PERCENTAGE_MAX;
+  }
   data->percentage = percentage;
   layer_mark_dirty(layer);
 }

@@ -30,6 +30,7 @@ typedef struct {
   uint16_t idle_slot_elapsed_ms;
   bool idle_slot_released;
   bool idle_running;
+  GColor ink_color;
 } FaceLayerData;
 
 static void prv_layer_render(Layer *layer, GContext *ctx);
@@ -51,8 +52,20 @@ FaceLayer *face_layer_create(GRect frame) {
   data->idle_slot_elapsed_ms = 0;
   data->idle_slot_released = false;
   data->idle_running = false;
+  data->ink_color = COLOR_FALLBACK(GColorMidnightGreen, GColorBlack);
   layer_set_update_proc(layer, prv_layer_render);
   return layer;
+}
+
+void face_layer_set_color(FaceLayer *layer, GColor color) {
+  FaceLayerData *data = layer_get_data(layer);
+  if (!data) {
+    return;
+  }
+  if (!gcolor_equal(data->ink_color, color)) {
+    data->ink_color = color;
+    layer_mark_dirty(layer);
+  }
 }
 
 void face_layer_destroy(FaceLayer *layer) {
@@ -454,7 +467,7 @@ static void prv_layer_render(Layer *layer, GContext *ctx) {
   if (bounds.size.w <= 0 || bounds.size.h <= 0) {
     return;
   }
-  const GColor ink = COLOR_FALLBACK(GColorMidnightGreen, GColorBlack);
+  const GColor ink = data->ink_color;
   graphics_context_set_fill_color(ctx, ink);
   graphics_context_set_stroke_color(ctx, ink);
   graphics_context_set_stroke_width(ctx, prv_stroke_width(&bounds));

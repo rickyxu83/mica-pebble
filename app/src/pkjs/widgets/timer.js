@@ -15,8 +15,11 @@
  */
 
 exports.timer = function(session, params) {
-    console.log(JSON.stringify(params));
-    var time = new Date(params['target_time'])
+    params = params || {};
+    var time = new Date(params['target_time']);
+    if (isNaN(time.getTime())) {
+        return;
+    }
     var name = params['name'] || null;
     var message = {
         TIMER_WIDGET: 1,
@@ -25,6 +28,5 @@ exports.timer = function(session, params) {
     if (name && name.length > 0) {
         message['TIMER_WIDGET_NAME'] = name;
     }
-    console.log(JSON.stringify(message));
     session.enqueue(message);
 }

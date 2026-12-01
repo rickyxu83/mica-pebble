@@ -28,6 +28,7 @@ static void prv_layer_update(Layer *layer, GContext *ctx);
 typedef struct {
   ConversationEntry* entry;
   GBitmap* bitmap;
+  GSize image_size;
   ThinkingLayer* loading_layer;
   GDrawCommandImage *skull_image;
 } MapWidgetData;
@@ -43,6 +44,7 @@ MapWidget* map_widget_create(GRect rect, ConversationEntry* entry) {
   MapWidgetData* data = layer_get_data(layer);
   data->entry = entry;
   data->bitmap = NULL;
+  data->image_size = image_size;
   data->skull_image = NULL;
   data->loading_layer = thinking_layer_create(GRect(rect.size.w / 2 - THINKING_LAYER_WIDTH / 2, image_size.h / 2 - THINKING_LAYER_HEIGHT / 2, THINKING_LAYER_WIDTH, THINKING_LAYER_HEIGHT));
   layer_add_child(layer, data->loading_layer);
@@ -82,9 +84,7 @@ static void prv_image_updated(int image_id, ImageStatus status, void *context) {
       thinking_layer_destroy(data->loading_layer);
       data->loading_layer = NULL;
     }
-    if (data->bitmap) {
-      gbitmap_destroy(data->bitmap);
-    }
+    // data->bitmap is owned by image_manager; do not destroy it here.
     data->bitmap = image_manager_get_image(image_id);
     layer_mark_dirty(layer);
   } else if (status == ImageStatusDestroyed) {
@@ -106,6 +106,9 @@ static void prv_layer_update(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   GPoint user_location = conversation_entry_get_widget(data->entry)->widget.map.user_location;
   GSize image_size = image_manager_get_size(prv_get_image_id(data));
+  if (image_size.w == 0 || image_size.h == 0) {
+    image_size = data->image_size;
+  }
   GRect image_rect = GRect(
       bounds.origin.x + (bounds.size.w - image_size.w) / 2,
       bounds.origin.y + 1,

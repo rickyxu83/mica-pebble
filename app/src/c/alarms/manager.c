@@ -86,7 +86,7 @@ int alarm_manager_add_alarm_ex(time_t when, bool is_timer, char* name, bool conv
     return id;
   }
   if (id < 0) {
-    BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Scheduling alarm failed: %d (Pebble internal error)");
+    BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Scheduling alarm failed: %d (Pebble internal error)", (int)id);
     return id;
   }
   Alarm* alarm = bmalloc(sizeof(Alarm));
@@ -174,7 +174,7 @@ int alarm_manager_add_alarm_ex(time_t when, bool is_timer, char* name, bool conv
 int alarm_manager_cancel_alarm(time_t when, bool is_timer) {
   for (int i = 0; i < s_manager.pending_alarm_count; ++i) {
     Alarm* alarm = &s_manager.pending_alarms[i];
-    if (alarm->scheduled_time == when) {
+    if (alarm->scheduled_time == when && alarm->is_timer == is_timer) {
       prv_remove_alarm(i);
       prv_save_alarms();
       return 0;
@@ -195,7 +195,12 @@ static void prv_load_alarms() {
   int alarm_count_one = persist_read_int(PERSIST_KEY_ALARM_COUNT_ONE);
   int alarm_count_two = persist_read_int(PERSIST_KEY_ALARM_COUNT_TWO);
   int alarm_count = alarm_count_one < alarm_count_two ? alarm_count_one : alarm_count_two;
-  
+  if (alarm_count < 0) {
+    alarm_count = 0;
+  } else if (alarm_count > MAX_ALARMS) {
+    alarm_count = MAX_ALARMS;
+  }
+
   if (alarm_count == 0) {
     BOBBY_LOG(APP_LOG_LEVEL_INFO, "No alarms known. Deleting all alarms to ensure consistency.");
     wakeup_cancel_all();
@@ -250,7 +255,11 @@ static void prv_load_alarms() {
     }
   }
   s_manager.pending_alarm_count = j;
-  
+  if (j == 0) {
+    free(s_manager.pending_alarms);
+    s_manager.pending_alarms = NULL;
+  }
+
   if (did_drop_entries) {
     BOBBY_LOG(APP_LOG_LEVEL_INFO, "Updating saved data after dropping entries.");
     prv_save_alarms();
@@ -268,12 +277,16 @@ static void prv_save_alarms() {
     persist_delete(PERSIST_KEY_ALARM_REPEATS);
     persist_delete(PERSIST_KEY_ALARM_COUNT_TWO);
     wakeup_cancel_all();
+    return;
   }
   time_t times[MAX_ALARMS];
   WakeupId wakeup_ids[MAX_ALARMS];
   bool is_timers[MAX_ALARMS];
   char names[MAX_ALARMS][ALARM_NAME_SIZE];
   uint8_t repeats[MAX_ALARMS];
+  memset(times, 0, sizeof(times));
+  memset(wakeup_ids, 0, sizeof(wakeup_ids));
+  memset(is_timers, 0, sizeof(is_timers));
   memset(names, 0, sizeof(names));
   memset(repeats, 0, sizeof(repeats));
   for (int i = 0; i < s_manager.pending_alarm_count; ++i) {
@@ -370,6 +383,18 @@ static time_t prv_next_occurrence(time_t scheduled, uint8_t repeat_days, time_t 
   return scheduled + 86400;
 }
 
+static void prv_sort_alarms(void) {
+  for (int i = 1; i < s_manager.pending_alarm_count; ++i) {
+    Alarm key = s_manager.pending_alarms[i];
+    int j = i - 1;
+    while (j >= 0 && s_manager.pending_alarms[j].scheduled_time > key.scheduled_time) {
+      s_manager.pending_alarms[j + 1] = s_manager.pending_alarms[j];
+      --j;
+    }
+    s_manager.pending_alarms[j + 1] = key;
+  }
+}
+
 // An alarm fired: show its window, then re-arm it in place when it
 // repeats, or drop it when it was a one-shot (the previous behaviour).
 static void prv_handle_fired(int index) {
@@ -377,6 +402,7 @@ static void prv_handle_fired(int index) {
   alarm_window_push(alarm->scheduled_time, alarm->is_timer, alarm->name);
   if (alarm->repeat_days == 0) {
     prv_remove_alarm(index);
+    prv_save_alarms();
     return;
   }
   time_t next = prv_next_occurrence(alarm->scheduled_time, alarm->repeat_days, time(NULL));
@@ -384,10 +410,12 @@ static void prv_handle_fired(int index) {
   if (id < 0) {
     BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Re-arming recurring alarm failed: %d; dropping it.", (int)id);
     prv_remove_alarm(index);
+    prv_save_alarms();
     return;
   }
   alarm->scheduled_time = next;
   alarm->wakeup_id = id;
+  prv_sort_alarms();
   prv_save_alarms();
   BOBBY_LOG(APP_LOG_LEVEL_INFO, "Recurring alarm re-armed for %d.", (int)next);
 }
@@ -432,30 +460,48 @@ uint8_t alarm_get_repeat(Alarm* alarm) {
   return alarm->repeat_days;
 }
 
+static int32_t prv_tuple_int32(const Tuple *tuple) {
+  if (!tuple) {
+    return 0;
+  }
+  switch (tuple->length) {
+    case 1:
+      return tuple->type == TUPLE_UINT ? (int32_t)tuple->value->uint8 : (int32_t)tuple->value->int8;
+    case 2:
+      return tuple->type == TUPLE_UINT ? (int32_t)tuple->value->uint16 : (int32_t)tuple->value->int16;
+    default:
+      return tuple->value->int32;
+  }
+}
+
+static bool prv_tuple_bool(const Tuple *tuple) {
+  return prv_tuple_int32(tuple) != 0;
+}
+
 static void prv_handle_set_alarm_request(DictionaryIterator *iterator, void *context) {
   Tuple* tuple = dict_find(iterator, MESSAGE_KEY_SET_ALARM_TIME);
   if (tuple == NULL) {
     return;
   }
-  time_t alarm_time = tuple->value->int32;
+  time_t alarm_time = (time_t)prv_tuple_int32(tuple);
   tuple = dict_find(iterator, MESSAGE_KEY_SET_ALARM_IS_TIMER);
   if (tuple == NULL) {
     prv_send_alarm_response(E_DOES_NOT_EXIST); // this is mismatched, but E_INVALID_ARGUMENT is taken.
     return;
   }
-  bool is_timer = tuple->value->int16;
+  bool is_timer = prv_tuple_bool(tuple);
   if (is_timer) {
     alarm_time += time(NULL);
   }
   tuple = dict_find(iterator, MESSAGE_KEY_SET_ALARM_NAME);
   char* name = NULL;
-  if (tuple != NULL && strlen(tuple->value->cstring) > 0) {
+  if (tuple != NULL && tuple->type == TUPLE_CSTRING && strlen(tuple->value->cstring) > 0) {
     name = tuple->value->cstring;
   }
   uint8_t repeat_days = 0;
   tuple = dict_find(iterator, MESSAGE_KEY_SET_ALARM_REPEAT);
   if (tuple != NULL) {
-    repeat_days = (uint8_t)tuple->value->int32;
+    repeat_days = (uint8_t)prv_tuple_int32(tuple);
   }
   StatusCode result = alarm_manager_add_alarm_ex(alarm_time, is_timer, name, true, repeat_days);
   prv_send_alarm_response(result);
@@ -480,7 +526,9 @@ static void prv_handle_get_alarm_request(int16_t is_timer, void* context) {
     if (alarm->is_timer == is_timer) {
       ++write_index;
       dict_write_int32(iter, MESSAGE_KEY_GET_ALARM_RESULT + write_index, alarm->scheduled_time);
-      dict_write_cstring(iter, MESSAGE_KEY_GET_ALARM_NAME + write_index, alarm->name);
+      if (alarm->name) {
+        dict_write_cstring(iter, MESSAGE_KEY_GET_ALARM_NAME + write_index, alarm->name);
+      }
     }
   }
   dict_write_int16(iter, MESSAGE_KEY_GET_ALARM_RESULT, write_index);
@@ -495,12 +543,9 @@ static void prv_handle_get_alarm_request(int16_t is_timer, void* context) {
 
 static void prv_handle_cancel_alarm_request(DictionaryIterator* iterator, void* context) {
   Tuple* tuple = dict_find(iterator, MESSAGE_KEY_CANCEL_ALARM_TIME);
-  time_t target_time = tuple->value->int32;
+  time_t target_time = (time_t)prv_tuple_int32(tuple);
   tuple = dict_find(iterator, MESSAGE_KEY_CANCEL_ALARM_IS_TIMER);
-  int16_t is_timer = 0;
-  if (tuple != NULL) {
-    is_timer = tuple->value->int16;
-  }
+  bool is_timer = prv_tuple_bool(tuple);
   if (target_time != 0) {
     int result = alarm_manager_cancel_alarm(target_time, is_timer);
     prv_send_alarm_response(result);
@@ -511,6 +556,7 @@ static void prv_handle_cancel_alarm_request(DictionaryIterator* iterator, void* 
     Alarm* alarm = &s_manager.pending_alarms[i];
     if (alarm->is_timer == is_timer) {
       prv_remove_alarm(i);
+      prv_save_alarms();
       // TODO: we should probably tell it which alarm we removed...
       prv_send_alarm_response(S_SUCCESS);
       return;
@@ -528,7 +574,7 @@ static void prv_handle_app_message_inbox_received(DictionaryIterator *iterator, 
   }
   tuple = dict_find(iterator, MESSAGE_KEY_GET_ALARM_OR_TIMER);
   if (tuple != NULL) {
-    prv_handle_get_alarm_request(tuple->value->int16, context);
+    prv_handle_get_alarm_request(prv_tuple_bool(tuple) ? 1 : 0, context);
   }
   tuple = dict_find(iterator, MESSAGE_KEY_CANCEL_ALARM_TIME);
   if (tuple != NULL) {
@@ -536,19 +582,47 @@ static void prv_handle_app_message_inbox_received(DictionaryIterator *iterator, 
   }
 }
 
+static AppTimer *s_response_retry_timer;
+static StatusCode s_pending_response;
+static uint8_t s_response_retry_attempts;
+
+static void prv_send_alarm_response_retry(void *context) {
+  s_response_retry_timer = NULL;
+  prv_send_alarm_response(s_pending_response);
+}
+
 static void prv_send_alarm_response(StatusCode response) {
+  if (s_response_retry_timer) {
+    app_timer_cancel(s_response_retry_timer);
+    s_response_retry_timer = NULL;
+  }
   DictionaryIterator *iter;
   AppMessageResult result = app_message_outbox_begin(&iter);
   if (result != APP_MSG_OK) {
     BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Returning status code %d to phone failed in open: %d.", response, result);
+    if (result == APP_MSG_BUSY && s_response_retry_attempts < 10) {
+      s_pending_response = response;
+      s_response_retry_attempts++;
+      s_response_retry_timer = app_timer_register(50, prv_send_alarm_response_retry, NULL);
+    } else {
+      s_response_retry_attempts = 0;
+    }
     return;
   }
   dict_write_int32(iter, MESSAGE_KEY_SET_ALARM_RESULT, response);
   result = app_message_outbox_send();
   if (result != APP_MSG_OK) {
     BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Returning status code %d to phone failed in send: %d.", response, result);
+    if (result == APP_MSG_BUSY && s_response_retry_attempts < 10) {
+      s_pending_response = response;
+      s_response_retry_attempts++;
+      s_response_retry_timer = app_timer_register(50, prv_send_alarm_response_retry, NULL);
+    } else {
+      s_response_retry_attempts = 0;
+    }
     return;
   }
+  s_response_retry_attempts = 0;
   BOBBY_LOG(APP_LOG_LEVEL_INFO, "Sent alarm response %d", response);
 }
 

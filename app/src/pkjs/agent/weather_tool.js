@@ -128,9 +128,27 @@ function resolveWeatherLocation(args, callback) {
         callback(new Error('Location is disabled in Mica settings.'));
         return;
     }
-    if (!location.isReady()) {
-        location.update();
-        callback(new Error('Local weather needs a recent phone location. Open Mica once or check location permission.'));
+    if (!location.isFresh()) {
+        location.update(function(err, pos) {
+            if (!err && pos && typeof pos.lat === 'number' && typeof pos.lon === 'number') {
+                callback(null, {
+                    latitude: pos.lat,
+                    longitude: pos.lon,
+                    label: 'Local'
+                });
+                return;
+            }
+            if (location.isReady()) {
+                var fallbackPos = location.getPos();
+                callback(null, {
+                    latitude: fallbackPos.lat,
+                    longitude: fallbackPos.lon,
+                    label: 'Local'
+                });
+                return;
+            }
+            callback(new Error('Local weather needs a recent phone location. Open Mica once or check location permission.'));
+        });
         return;
     }
     var pos = location.getPos();
@@ -331,30 +349,34 @@ function fetchJson(url, callback) {
         finished = true;
         callback(err, value);
     }
-    req.open('GET', url, true);
-    req.timeout = 12000;
-    req.setRequestHeader('Accept', 'application/json');
-    req.onload = function() {
-        if (req.readyState !== 4) {
-            return;
-        }
-        if (req.status < 200 || req.status >= 300) {
-            finish(new Error('HTTP ' + req.status + ': ' + String(req.responseText || '').substring(0, 120)));
-            return;
-        }
-        try {
-            finish(null, JSON.parse(req.responseText));
-        } catch (e) {
-            finish(e);
-        }
-    };
-    req.onerror = function() {
-        finish(new Error('network error'));
-    };
-    req.ontimeout = function() {
-        finish(new Error('request timed out'));
-    };
-    req.send();
+    try {
+        req.open('GET', url, true);
+        req.timeout = 12000;
+        req.setRequestHeader('Accept', 'application/json');
+        req.onload = function() {
+            if (req.readyState !== 4) {
+                return;
+            }
+            if (req.status < 200 || req.status >= 300) {
+                finish(new Error('HTTP ' + req.status + ': ' + String(req.responseText || '').substring(0, 120)));
+                return;
+            }
+            try {
+                finish(null, JSON.parse(req.responseText));
+            } catch (e) {
+                finish(e);
+            }
+        };
+        req.onerror = function() {
+            finish(new Error('network error'));
+        };
+        req.ontimeout = function() {
+            finish(new Error('request timed out'));
+        };
+        req.send();
+    } catch (e) {
+        finish(e);
+    }
 }
 
 function arrayFirst(values, fallback) {

@@ -175,6 +175,7 @@ static void prv_show_empty(Window *window) {
 }
 
 static void prv_window_unload(Window* window) {
+  mica_transition_cancel_for_window(window);
   AlarmMenuWindowData* data = window_get_user_data(window);
   if (data->header_tick_handle) {
     events_tick_timer_service_unsubscribe(data->header_tick_handle);
@@ -197,13 +198,15 @@ static void prv_window_appear(Window* window) {
   AlarmMenuWindowData* data = window_get_user_data(window);
   prv_header_apply_colors(data, mica_page_color(), GColorBlack);
   prv_header_update_time(data);
-  if (!data->for_timers) {
-    return;
+  menu_layer_set_normal_colors(data->menu_layer, mica_page_color(), GColorBlack);
+  menu_layer_set_highlight_colors(data->menu_layer, SELECTION_HIGHLIGHT_COLOUR,
+      gcolor_legible_over(SELECTION_HIGHLIGHT_COLOUR));
+  if (data->for_timers && !data->tick_handle) {
+    data->tick_handle = events_tick_timer_service_subscribe_context(SECOND_UNIT, prv_tick_handler, window);
   }
-  data->tick_handle = events_tick_timer_service_subscribe_context(SECOND_UNIT, prv_tick_handler, window);
   // A potential reason for us disappearing and reappearing is an alarm going off, in which case our old data will no
   // longer make any sense.
-  if (alarm_manager_get_alarm_count() == 0) {
+  if (prv_get_num_rows(data->menu_layer, 0, window) == 0) {
     prv_show_empty(window);
   } else {
     menu_layer_reload_data(data->menu_layer);
@@ -212,10 +215,14 @@ static void prv_window_appear(Window* window) {
 
 static void prv_window_disappear(Window* window) {
   AlarmMenuWindowData* data = window_get_user_data(window);
+  if (data->empty_face_layer) {
+    face_layer_idle_stop(data->empty_face_layer);
+  }
   if (!data->tick_handle) {
     return;
   }
   events_tick_timer_service_unsubscribe(data->tick_handle);
+  data->tick_handle = NULL;
 }
 
 static uint16_t prv_get_num_rows(struct MenuLayer* menu_layer, uint16_t section_index, void* context) {
@@ -231,6 +238,29 @@ static uint16_t prv_get_num_rows(struct MenuLayer* menu_layer, uint16_t section_
 }
 
 
+static void prv_draw_cell(GContext *ctx, const Layer *cell_layer, const char *title, const char *subtitle) {
+  if (!i18n_is_chinese()) {
+    menu_cell_basic_draw(ctx, cell_layer, title, subtitle, NULL);
+    return;
+  }
+  const FontsConfig *fonts = fonts_get_config();
+  GRect bounds = layer_get_bounds(cell_layer);
+  GColor fg = menu_cell_layer_is_highlighted(cell_layer)
+      ? gcolor_legible_over(SELECTION_HIGHLIGHT_COLOUR)
+      : GColorBlack;
+  graphics_context_set_text_color(ctx, fg);
+  if (title) {
+    graphics_draw_text(ctx, title, fonts->title_font,
+        GRect(4, 1, bounds.size.w - 8, 22),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  }
+  if (subtitle) {
+    graphics_draw_text(ctx, subtitle, fonts->small_font,
+        GRect(4, 22, bounds.size.w - 8, 20),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  }
+}
+
 static void prv_draw_row(GContext* ctx, const Layer* cell_layer, MenuIndex* cell_index, void* context) {
   AlarmMenuWindowData *data = window_get_user_data(context);
   int alarm_count = alarm_manager_get_alarm_count();
@@ -242,35 +272,38 @@ static void prv_draw_row(GContext* ctx, const Layer* cell_layer, MenuIndex* cell
         time_t t = alarm_get_time(alarm);
         time_t now = time(NULL);
         if (data->for_timers) {
-          char name[10];
+          char name[16];
           time_t remaining = t - now;
+          if (remaining < 0) {
+            remaining = 0;
+          }
           int hours = remaining / 3600;
           int minutes = (remaining / 60) % 60;
           int seconds = remaining % 60;
           snprintf(name, sizeof(name), "%d:%02d:%02d", hours, minutes, seconds);
-          menu_cell_basic_draw(ctx, cell_layer, name, alarm_get_name(alarm), NULL);
+          prv_draw_cell(ctx, cell_layer, name, alarm_get_name(alarm));
         } else {
           char* alarm_name = alarm_get_name(alarm);
           if (!alarm_name) {
-            char title[10];
+            char title[12];
             char subtitle[40];
             struct tm time_struct = *localtime(&t);
             format_time_ampm(title, sizeof(title), &time_struct);
             time_t midnight = time_start_of_today();
-            if (t < midnight + 86400) {
+            if (t >= midnight && t < midnight + 86400) {
               snprintf(subtitle, sizeof(subtitle), "%s", S(STR_TODAY));
-            } else if (t < midnight + 86400 * 2) {
+            } else if (t >= midnight + 86400 && t < midnight + 86400 * 2) {
               snprintf(subtitle, sizeof(subtitle), "%s", S(STR_TOMORROW));
             } else {
               strftime(subtitle, sizeof(subtitle), "%a, %b %d", &time_struct);
             }
             prv_append_repeat_suffix(subtitle, sizeof(subtitle), alarm);
-            menu_cell_basic_draw(ctx, cell_layer, title, subtitle, NULL);
+            prv_draw_cell(ctx, cell_layer, title, subtitle);
           } else {
             char subtitle[56];
             format_datetime(subtitle, sizeof(subtitle), alarm_get_time(alarm));
             prv_append_repeat_suffix(subtitle, sizeof(subtitle), alarm);
-            menu_cell_basic_draw(ctx, cell_layer, alarm_name, subtitle, NULL);
+            prv_draw_cell(ctx, cell_layer, alarm_name, subtitle);
           }
         }
         return;
@@ -295,7 +328,7 @@ static void prv_append_repeat_suffix(char *buf, size_t size, Alarm *alarm) {
 
 static void prv_select_click(struct MenuLayer* menu_layer, MenuIndex* cell_index, void* context) {
   ActionMenuLevel *root_level = baction_menu_level_create(1);
-  action_menu_level_add_action(root_level, "Delete", prv_cancel_alarm, NULL);
+  action_menu_level_add_action(root_level, S(STR_DELETE), prv_cancel_alarm, NULL);
   ActionMenuConfig config = (ActionMenuConfig) {
     .root_level = root_level,
     .colors = {
@@ -326,7 +359,7 @@ static void prv_cancel_alarm(ActionMenu* layer, const ActionMenuItem* item, void
       if (relevant_count == menu_layer_get_selected_index(data->menu_layer).row) {
         Alarm* alarm = alarm_manager_get_alarm(i);
         alarm_manager_cancel_alarm(alarm_get_time(alarm), alarm_is_timer(alarm));
-        if (alarm_manager_get_alarm_count() == 0) {
+        if (prv_get_num_rows(data->menu_layer, 0, context) == 0) {
           prv_show_empty(context);
         } else {
           menu_layer_reload_data(data->menu_layer);

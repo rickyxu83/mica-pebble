@@ -27,7 +27,7 @@
 #include <pebble.h>
 #include <stdio.h>
 
-#if defined(PBL_PLATFORM_EMERY)
+#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
 #define WATCH_MEDIA_WIDTH 198
 #define WATCH_MEDIA_HEIGHT 198
 #define WATCH_MEDIA_PBI_DEPTH 4
@@ -87,7 +87,6 @@ static ConversationManager* s_conversation_manager;
 
 #define INPUT_SEND_RETRY_DELAY_MS 450
 #define INPUT_SEND_MAX_ATTEMPTS 5
-#define BILLY_MESSAGE_KEY_ANDROID_REQUEST_ID 10125
 
 static uint32_t s_next_android_request_id = 1;
 
@@ -98,11 +97,8 @@ void conversation_manager_init() {
 
 ConversationManager* conversation_manager_create() {
   ConversationManager* manager = bmalloc(sizeof(ConversationManager));
+  memset(manager, 0, sizeof(ConversationManager));
   manager->conversation = conversation_create();
-  manager->handler = NULL;
-  manager->pending_input_timer = NULL;
-  manager->pending_input = NULL;
-  manager->pending_input_attempts = 0;
   manager->app_message_handle = events_app_message_subscribe_handlers((EventAppMessageHandlers){
       .sent = prv_handle_app_message_outbox_sent,
       .failed = prv_handle_app_message_outbox_failed,
@@ -116,6 +112,7 @@ ConversationManager* conversation_manager_create() {
 }
 
 void conversation_manager_destroy(ConversationManager* manager) {
+  memory_pressure_unregister_callback(prv_handle_memory_pressure);
   prv_clear_pending_input(manager);
   conversation_destroy(manager->conversation);
   events_app_message_unsubscribe(manager->app_message_handle);
@@ -186,7 +183,7 @@ static bool prv_send_input(ConversationManager* manager, const char* input) {
   if (s_next_android_request_id == 0) {
     s_next_android_request_id = 1;
   }
-  dict_write_uint32(iter, BILLY_MESSAGE_KEY_ANDROID_REQUEST_ID, request_id);
+  dict_write_uint32(iter, MESSAGE_KEY_ANDROID_REQUEST_ID, request_id);
 
   const char* thread_id = conversation_get_thread_id(manager->conversation);
   if (thread_id[0] != 0) {
@@ -221,6 +218,10 @@ static void prv_schedule_input_retry(ConversationManager* manager, const char* i
     manager->pending_input = bmalloc(strlen(input) + 1);
     strcpy(manager->pending_input, input);
     manager->pending_input_attempts = 0;
+  } else if (manager->pending_input_attempts >= INPUT_SEND_MAX_ATTEMPTS) {
+    conversation_manager_add_error(manager, "Sending to service failed.");
+    prv_clear_pending_input(manager);
+    return;
   }
   if (manager->pending_input_timer) {
     app_timer_cancel(manager->pending_input_timer);
@@ -236,15 +237,15 @@ static void prv_retry_pending_input(void *context) {
   }
   manager->pending_input_attempts++;
   if (prv_send_input(manager, manager->pending_input)) {
-    prv_clear_pending_input(manager);
+    // Wait for outbox_sent before clearing pending_input so async outbox_failed
+    // respects INPUT_SEND_MAX_ATTEMPTS instead of retrying forever.
     return;
   }
   if (manager->pending_input_attempts < INPUT_SEND_MAX_ATTEMPTS) {
     manager->pending_input_timer = app_timer_register(INPUT_SEND_RETRY_DELAY_MS, prv_retry_pending_input, manager);
     return;
   }
-  conversation_add_error(manager->conversation, "Sending to service failed.");
-  prv_conversation_updated(manager, true);
+  conversation_manager_add_error(manager, "Sending to service failed.");
   prv_clear_pending_input(manager);
 }
 
@@ -260,20 +261,29 @@ void conversation_manager_add_widget(ConversationManager* manager, ConversationW
   prv_conversation_updated(manager, true);
 }
 
+void conversation_manager_add_error(ConversationManager* manager, const char* error_text) {
+  if (!manager || !error_text) {
+    return;
+  }
+  conversation_add_error(manager->conversation, error_text);
+  prv_conversation_updated(manager, true);
+}
+
 static void prv_handle_app_message_outbox_sent(DictionaryIterator *iterator, void *context) {
   BOBBY_LOG(APP_LOG_LEVEL_INFO, "Sent message successfully.");
+  ConversationManager* manager = context;
+  if (iterator && dict_find(iterator, MESSAGE_KEY_PROMPT) != NULL) {
+    prv_clear_pending_input(manager);
+  }
 }
 
 static void prv_handle_app_message_outbox_failed(DictionaryIterator *iterator, AppMessageResult reason, void *context) {
   BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Sending message failed: %d", reason);
   ConversationManager* manager = context;
-  Tuple *prompt_tuple = dict_find(iterator, MESSAGE_KEY_PROMPT);
-  if (prompt_tuple && prompt_tuple->length > 1) {
+  Tuple *prompt_tuple = iterator ? dict_find(iterator, MESSAGE_KEY_PROMPT) : NULL;
+  if (prompt_tuple && prompt_tuple->type == TUPLE_CSTRING && prompt_tuple->length > 1) {
     prv_schedule_input_retry(manager, prompt_tuple->value->cstring);
-    return;
   }
-  conversation_add_error(manager->conversation, "Sending to service failed.");
-  prv_conversation_updated(manager, true);
 }
 
 static void prv_handle_app_message_inbox_received(DictionaryIterator *iter, void *context) {
@@ -302,7 +312,9 @@ static void prv_handle_app_message_inbox_received(DictionaryIterator *iter, void
     } else if (tuple->key == MESSAGE_KEY_THREAD_ID) {
       conversation_set_thread_id(manager->conversation, tuple->value->cstring);
     } else if (tuple->key == MESSAGE_KEY_CLOSE_WAS_CLEAN) {
-      if (!tuple->value->int16) {
+      bool has_more = tuple->length == 1 ? (tuple->value->uint8 != 0) :
+          (tuple->length == 2 ? (tuple->value->uint16 != 0) : (tuple->value->uint32 != 0));
+      if (!has_more) {
         if (conversation_get_last_unanswered_clarification(manager->conversation) != NULL) {
           BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Ignoring close error while a clarification picker is active.");
           continue;
@@ -430,24 +442,26 @@ static void prv_process_clarify_widget(int widget_type, DictionaryIterator *iter
   prv_conversation_updated(manager, true);
 }
 
+static int prv_read_tuple_int(DictionaryIterator *iter, uint32_t key, int fallback) {
+  Tuple *t = dict_find(iter, key);
+  return t ? (int)t->value->int32 : fallback;
+}
+
 static void prv_process_weather_widget(int widget_type, DictionaryIterator *iter, ConversationManager *manager) {
   switch (widget_type) {
     case 1: {
-      int high = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_HIGH)->value->int32;
-      int low = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_LOW)->value->int32;
-      int icon = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_ICON)->value->int32;
-      const char* summary = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_SUMMARY)->value->cstring;
-      const char* location = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_LOCATION)->value->cstring;
-      const char* temp_unit = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_TEMP_UNIT)->value->cstring;
-      const char* day = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_OF_WEEK)->value->cstring;
-      char* summary_stored = bmalloc(strlen(summary) + 1);
-      strcpy(summary_stored, summary);
-      char* location_stored = bmalloc(strlen(location) + 1);
-      strcpy(location_stored, location);
-      char* temp_unit_stored = bmalloc(strlen(temp_unit) + 1);
-      strcpy(temp_unit_stored, temp_unit);
-      char* day_stored = bmalloc(strlen(day) + 1);
-      strcpy(day_stored, day);
+      Tuple *t_high = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_HIGH);
+      Tuple *t_low = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_LOW);
+      if (!t_high || !t_low) {
+        return;
+      }
+      int high = t_high->value->int32;
+      int low = t_low->value->int32;
+      int icon = prv_read_tuple_int(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_ICON, 0);
+      char* summary_stored = prv_copy_tuple_string(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_SUMMARY, "");
+      char* location_stored = prv_copy_tuple_string(iter, MESSAGE_KEY_WEATHER_WIDGET_LOCATION, "");
+      char* temp_unit_stored = prv_copy_tuple_string(iter, MESSAGE_KEY_WEATHER_WIDGET_TEMP_UNIT, "C");
+      char* day_stored = prv_copy_tuple_string(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_OF_WEEK, "");
       ConversationWidget widget = {
         .type = ConversationWidgetTypeWeatherSingleDay,
         .widget = {
@@ -467,19 +481,17 @@ static void prv_process_weather_widget(int widget_type, DictionaryIterator *iter
       break;
     }
     case 2: {
-      int temp = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_CURRENT_TEMP)->value->int32;
-      int feels_like = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_FEELS_LIKE)->value->int32;
-      int icon = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_ICON)->value->int32;
-      int wind_speed = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_WIND_SPEED)->value->int32;
-      const char* location = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_LOCATION)->value->cstring;
-      const char* summary = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_SUMMARY)->value->cstring;
-      const char* wind_speed_unit = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_WIND_SPEED_UNIT)->value->cstring;
-      char* location_stored = bmalloc(strlen(location) + 1);
-      strcpy(location_stored, location);
-      char* summary_stored = bmalloc(strlen(summary) + 1);
-      strcpy(summary_stored, summary);
-      char* wind_speed_unit_stored = bmalloc(strlen(wind_speed_unit) + 1);
-      strcpy(wind_speed_unit_stored, wind_speed_unit);
+      Tuple *t_temp = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_CURRENT_TEMP);
+      if (!t_temp) {
+        return;
+      }
+      int temp = t_temp->value->int32;
+      int feels_like = prv_read_tuple_int(iter, MESSAGE_KEY_WEATHER_WIDGET_FEELS_LIKE, temp);
+      int icon = prv_read_tuple_int(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_ICON, 0);
+      int wind_speed = prv_read_tuple_int(iter, MESSAGE_KEY_WEATHER_WIDGET_WIND_SPEED, 0);
+      char* location_stored = prv_copy_tuple_string(iter, MESSAGE_KEY_WEATHER_WIDGET_LOCATION, "");
+      char* summary_stored = prv_copy_tuple_string(iter, MESSAGE_KEY_WEATHER_WIDGET_DAY_SUMMARY, "");
+      char* wind_speed_unit_stored = prv_copy_tuple_string(iter, MESSAGE_KEY_WEATHER_WIDGET_WIND_SPEED_UNIT, "");
       ConversationWidget widget = {
         .type = ConversationWidgetTypeWeatherCurrent,
         .widget = {
@@ -499,9 +511,7 @@ static void prv_process_weather_widget(int widget_type, DictionaryIterator *iter
       break;
     }
     case 3: {
-      const char* location = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_LOCATION)->value->cstring;
-      char *location_stored = bmalloc(strlen(location) + 1);
-      strcpy(location_stored, location);
+      char *location_stored = prv_copy_tuple_string(iter, MESSAGE_KEY_WEATHER_WIDGET_LOCATION, "");
       ConversationWidget widget = {
         .type = ConversationWidgetTypeWeatherMultiDay,
         .widget = {
@@ -512,11 +522,12 @@ static void prv_process_weather_widget(int widget_type, DictionaryIterator *iter
       };
       for (int i = 0; i < 3; ++i) {
         ConversationWidgetWeatherMultiDaySegment *s = &widget.widget.weather_multi_day.days[i];
-        s->high = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_MULTI_HIGH + i)->value->int32;
-        s->low = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_MULTI_LOW + i)->value->int32;
-        s->condition = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_MULTI_ICON + i)->value->int32;
-        const char* day = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_MULTI_DAY + i)->value->cstring;
-        strncpy(s->day, day, sizeof(s->day));
+        s->high = prv_read_tuple_int(iter, MESSAGE_KEY_WEATHER_WIDGET_MULTI_HIGH + i, 0);
+        s->low = prv_read_tuple_int(iter, MESSAGE_KEY_WEATHER_WIDGET_MULTI_LOW + i, 0);
+        s->condition = prv_read_tuple_int(iter, MESSAGE_KEY_WEATHER_WIDGET_MULTI_ICON + i, 0);
+        Tuple *t_day = dict_find(iter, MESSAGE_KEY_WEATHER_WIDGET_MULTI_DAY + i);
+        const char* day = (t_day && t_day->type == TUPLE_CSTRING) ? t_day->value->cstring : "";
+        strncpy(s->day, day, sizeof(s->day) - 1);
         s->day[sizeof(s->day) - 1] = '\0';
       }
       conversation_add_widget(manager->conversation, &widget);
@@ -527,10 +538,14 @@ static void prv_process_weather_widget(int widget_type, DictionaryIterator *iter
 }
 
 static void prv_process_timer_widget(int widget_type, DictionaryIterator *iter, ConversationManager *manager) {
-  time_t target_time = dict_find(iter, MESSAGE_KEY_TIMER_WIDGET_TARGET_TIME)->value->int32;
+  Tuple *t_target = dict_find(iter, MESSAGE_KEY_TIMER_WIDGET_TARGET_TIME);
+  if (!t_target) {
+    return;
+  }
+  time_t target_time = t_target->value->int32;
   char *name_stored = NULL;
   Tuple *tuple = dict_find(iter, MESSAGE_KEY_TIMER_WIDGET_NAME);
-  if (tuple) {
+  if (tuple && tuple->type == TUPLE_CSTRING) {
     const char *name = tuple->value->cstring;
     name_stored = bmalloc(strlen(name) + 1);
     strcpy(name_stored, name);
@@ -552,12 +567,16 @@ static void prv_process_highlight_widget(int widget_type, DictionaryIterator *it
   if (widget_type != 1) {
     return;
   }
-  char *number = dict_find(iter, MESSAGE_KEY_HIGHLIGHT_WIDGET_PRIMARY)->value->cstring;
+  Tuple *t_primary = dict_find(iter, MESSAGE_KEY_HIGHLIGHT_WIDGET_PRIMARY);
+  if (!t_primary || t_primary->type != TUPLE_CSTRING) {
+    return;
+  }
+  char *number = t_primary->value->cstring;
   char *number_stored = bmalloc(strlen(number) + 1);
   strcpy(number_stored, number);
   char *units_stored = NULL;
   Tuple *tuple = dict_find(iter, MESSAGE_KEY_HIGHLIGHT_WIDGET_SECONDARY);
-  if (tuple) {
+  if (tuple && tuple->type == TUPLE_CSTRING) {
     const char *units = tuple->value->cstring;
     units_stored = bmalloc(strlen(units) + 1);
     strcpy(units_stored, units);
@@ -580,8 +599,12 @@ static void prv_process_map_widget(int widget_type, DictionaryIterator *iter, Co
   if (widget_type != 1) {
     return;
   }
-  int image_id = dict_find(iter, MESSAGE_KEY_MAP_WIDGET_IMAGE_ID)->value->int32;
-  int user_location = dict_find(iter, MESSAGE_KEY_MAP_WIDGET_USER_LOCATION)->value->int32;
+  Tuple *t_id = dict_find(iter, MESSAGE_KEY_MAP_WIDGET_IMAGE_ID);
+  if (!t_id) {
+    return;
+  }
+  int image_id = t_id->value->int32;
+  int user_location = prv_read_tuple_int(iter, MESSAGE_KEY_MAP_WIDGET_USER_LOCATION, 0);
   ConversationWidget widget = {
     .type = ConversationWidgetTypeMap,
     .widget = {

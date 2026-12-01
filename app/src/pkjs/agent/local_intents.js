@@ -20,6 +20,7 @@
  *                                             bit0 = Monday .. bit6 = Sunday,
  *                                             0 = one-shot, 127 = daily,
  *                                             31 = Mon-Fri workdays
+ *   {kind: 'reminder', at: Date, title}     one-shot Timeline reminder
  *   {kind: 'cancel', target: 'timer'|'alarm'|'all', at: Date|null, name}
  *   {kind: 'list', target: 'timer'|'alarm'|'both'}
  *   {kind: 'plugin', plugin, action, args, doneText, failText}
@@ -28,6 +29,14 @@
  */
 
 'use strict';
+
+var config = require('../config');
+
+// Generated reply texts follow the UI language setting (UI_LANGUAGE:
+// '0' = English, anything else = Chinese), the same idiom index.js uses.
+function isChinese() {
+    return String(config.getSetting('UI_LANGUAGE', '1')) !== '0';
+}
 
 // Plugin UUIDs verified against Bucky (github.com/blacklava2002/Bucky)
 // src/pkjs/actions.js and src/pkjs/music.js on 2026-11-27. Both plugins are
@@ -168,13 +177,16 @@ function parseClock(t, now) {
         if (wm) {
             var targetDay = WEEKDAY_CHARS[wm[2]]; // 0 = Monday
             var todayDay = (now.getDay() + 6) % 7;
-            var delta = (targetDay - todayDay + 7) % 7;
+            var delta;
             if (wm[1] === '下') {
-                // 下周一: the Monday of next week, a one-shot.
-                delta += 7;
-            } else if (rest.indexOf('每') >= 0) {
-                // 每周一: weekly recurring.
-                repeat = 1 << targetDay;
+                // 下周X: weekday X of next calendar week (Monday..Sunday), one-shot.
+                delta = (7 - todayDay) + targetDay;
+            } else {
+                delta = (targetDay - todayDay + 7) % 7;
+                if (rest.indexOf('每') >= 0) {
+                    // 每周一: weekly recurring.
+                    repeat = 1 << targetDay;
+                }
             }
             dayOffset = delta;
         }
@@ -191,15 +203,18 @@ function parseClock(t, now) {
     if (m) {
         hour = parseNumber(m[1]);
         minute = 30;
+    } else if ((m = new RegExp(NUM + '点([一三])刻').exec(rest))) {
+        hour = parseNumber(m[1]);
+        minute = m[2] === '三' ? 45 : 15;
     } else {
         m = new RegExp(NUM + '点' + NUM + '分').exec(rest);
         if (m) {
             hour = parseNumber(m[1]);
             minute = parseNumber(m[2]);
-        } else if ((m = new RegExp(NUM + '点' + NUM).exec(rest))) {
+        } else if ((m = new RegExp(NUM + '点' + NUM + '(?![个件次只条])').exec(rest))) {
             // Bare minutes without 分 ("9点30", "九点三十"): spoken Chinese
-            // drops the 分 all the time. Without this branch the trailing
-            // number was silently ignored and the alarm landed on the hour.
+            // drops the 分 all the time. Negative lookahead avoids swallowing
+            // a classifier count like "9点1个闹钟".
             hour = parseNumber(m[1]);
             minute = parseNumber(m[2]);
         } else {
@@ -253,30 +268,30 @@ function extractName(t, markers) {
 // ---------------------------------------------------------------------------
 
 function matchPlugin(t) {
-    if (/找到了手机|手机找到了|别响了|停止找手机|手机别响/.test(t)) {
+    if (/找到了手机|手机找到了|别响了|停止找手机|取消找手机|关闭找手机|关掉找手机|停止响铃|取消响铃|关闭响铃|关掉响铃|别找手机|手机别响|停掉响铃/.test(t)) {
         return {kind: 'plugin', plugin: FIND_MY_PHONE, action: 'stop', args: null,
-            doneText: '已停止响铃', failText: '没能联系上手机应用'};
+            doneText: isChinese() ? '已停止响铃' : 'Ringing stopped', failText: isChinese() ? '没能联系上手机应用' : 'Could not reach the phone app'};
     }
     if (/找手机|找一下手机|手机在哪|手机找不到了|让手机响|手机响一下|找不到手机/.test(t)) {
         return {kind: 'plugin', plugin: FIND_MY_PHONE, action: 'ring', args: null,
-            doneText: '正在让手机响铃，响约一分钟，静音也会响。找到后说「找到了手机」可以停。',
-            failText: '没能联系上手机应用'};
+            doneText: isChinese() ? '正在让手机响铃（静音或勿扰模式下可能只震动或不响）。找到后说「停止响铃」或「找到了手机」可以停。' : 'Ringing your phone now (on silent or Do Not Disturb it may only vibrate or stay silent). Say stop once you have found it.',
+            failText: isChinese() ? '没能联系上手机应用' : 'Could not reach the phone app'};
     }
     if (/下一首|下个歌|切歌/.test(t)) {
         return {kind: 'plugin', plugin: MUSIC, action: 'next_track', args: null,
-            doneText: '已切到下一首', failText: '音乐控制失败'};
+            doneText: isChinese() ? '已切到下一首' : 'Skipped to the next track', failText: isChinese() ? '音乐控制失败' : 'Music control failed'};
     }
     if (/上一首|上个歌/.test(t)) {
         return {kind: 'plugin', plugin: MUSIC, action: 'previous_track', args: null,
-            doneText: '已切到上一首', failText: '音乐控制失败'};
+            doneText: isChinese() ? '已切到上一首' : 'Back to the previous track', failText: isChinese() ? '音乐控制失败' : 'Music control failed'};
     }
     if (/暂停音乐|暂停播放|停止音乐|暂停$/.test(t) || t === '暂停') {
         return {kind: 'plugin', plugin: MUSIC, action: 'set_playing', args: {on: false},
-            doneText: '已暂停', failText: '音乐控制失败'};
+            doneText: isChinese() ? '已暂停' : 'Paused', failText: isChinese() ? '音乐控制失败' : 'Music control failed'};
     }
     if (/播放音乐|继续播放|恢复播放|放音乐/.test(t)) {
         return {kind: 'plugin', plugin: MUSIC, action: 'set_playing', args: {on: true},
-            doneText: '已继续播放', failText: '音乐控制失败'};
+            doneText: isChinese() ? '已继续播放' : 'Playing again', failText: isChinese() ? '音乐控制失败' : 'Music control failed'};
     }
     return null;
 }
@@ -292,7 +307,8 @@ function matchCancel(t, now) {
         return {kind: 'cancel', target: 'timer', name: '番茄钟'};
     }
     var hasTimer = /计时器|倒计时|定时器/.test(t);
-    var hasAlarm = /闹钟|提醒/.test(t);
+    // Keep 提醒 out of alarm cancel so "取消提醒" flows to Timeline reminders.
+    var hasAlarm = /闹钟/.test(t);
     if (hasTimer && hasAlarm) {
         return {kind: 'cancel', target: 'all', name: null};
     }
@@ -361,12 +377,63 @@ function matchDelayedReminder(t, now) {
         name: extractName(t, ['提醒我', '叫我', '提醒']), repeat: 0, delayedSeconds: seconds};
 }
 
+function countClockMentions(t) {
+    var re = new RegExp(NUM + '点(?:半|[一三]刻|' + NUM + '分?)?|\\d{1,2}:\\d{2}', 'g');
+    var matches = t.match(re);
+    return matches ? matches.length : 0;
+}
+
+// "7点提醒我切牛肉" / "提醒我7点切牛肉" -> a one-shot Timeline reminder,
+// NOT a ringing watch alarm. Explicit reminder phrasing (提醒我/提醒一下
+// plus a clock time) wins over matchAlarm (jian, 2026-11-30: a reminder
+// ask must not land in the alarm list or on the home screen's next-alarm
+// line). Explicit alarm phrasing (闹钟/叫醒/起床) still goes to
+// matchAlarm, and so do recurring asks (每天/每周): the reminder path
+// (Timeline pins) is one-shot only, so a recurring reminder phrase keeps
+// the existing recurring-alarm behavior. Relative phrasing
+// ("X分钟后提醒我") never reaches here: matchDelayedReminder runs first
+// and keeps its ringing-alarm behavior.
+function matchReminder(t, now) {
+    if (!/提醒我|提醒一下/.test(t)) {
+        return null;
+    }
+    if (/闹钟|叫醒|起床/.test(t)) {
+        return null;
+    }
+    if (countClockMentions(t) > 1) {
+        return null;
+    }
+    var clock = parseClock(t, now);
+    if (!clock || clock.repeat) {
+        return null;
+    }
+    var at = dateAt(now, clock.dayOffset || 0, clock.hour, clock.minute);
+    if (clock.dayOffset === null && at.getTime() <= now.getTime()) {
+        at = dateAt(now, 1, clock.hour, clock.minute);
+    }
+    // Title = the text minus the reminder marker, the day words and the
+    // clock expression itself (either word order: "7点提醒我切牛肉" or
+    // "提醒我7点切牛肉"). Done on the raw text rather than via
+    // extractName: its leading-junk strip would eat the 下 of 下午.
+    var rest = t.replace(/提醒我|提醒一下/, ' ');
+    rest = rest.replace(/(明天|明早|后天|今天|今晚|今早|下午|上午|早上|晚上|凌晨|中午|夜里|下周[一二三四五六日天]|周[一二三四五六日天]|星期[一二三四五六日天])/, '');
+    rest = rest.replace(new RegExp(NUM + '点(?:半|[一三]刻|' + NUM + '分?)?钟?'), '');
+    rest = rest.replace(/\d{1,2}:\d{2}/, '');
+    var title = rest.replace(/^[\s的去一下吧哦了]+/, '').replace(/[\s吧哦了]+$/, '').trim();
+    return {kind: 'reminder', at: at, title: title || '提醒'};
+}
+
 function matchAlarm(t, now) {
+    if (countClockMentions(t) > 1) {
+        // Multi-alarm asks ("设7点和8点的闹钟") must go to the AI so it
+        // schedules every alarm instead of silently dropping the rest.
+        return null;
+    }
     var clock = parseClock(t, now);
     if (!clock) {
         return null;
     }
-    var hasKeyword = /闹钟|叫我|叫醒|起床|提醒/.test(t) || clock.repeat !== 0 || clock.dayOffset !== null;
+    var hasKeyword = /闹钟|叫我|叫醒|起床|提醒/.test(t) || clock.repeat !== 0;
     if (!hasKeyword) {
         return null;
     }
@@ -404,26 +471,18 @@ function matchAlarm(t, now) {
     return {kind: 'alarm', at: at, name: extractName(t, ['提醒我', '叫我']), repeat: clock.repeat};
 }
 
-// Common other-city names: a weather ask naming one of these goes to the
-// AI (which geocodes); the local path only answers phone-location weather.
-// Suzhou is deliberately absent: home base, the phone is there.
-var OTHER_CITIES = ['北京', '上海', '广州', '深圳', '杭州', '成都', '武汉', '西安', '南京', '重庆', '天津', '香港', '台北', '东京', '纽约', '伦敦', '巴黎', '首尔'];
+// Strip local-weather phrasing; if any place/city name remains (e.g. "北京",
+// "厦门", "苏州"), return null so the AI's geocoding weather tool answers for
+// that place instead of silently returning the phone's current GPS weather.
+var WEATHER_LOCAL_TOKENS = /(今天|今日|明天|明早|后天|现在|目前|当前|今晚|早上|上午|下午|晚上|本地|当地|这里|这边|外面|外边|出门|天气|下雨|下雪|多少度|气温|温度|冷不冷|热不热|冷吗|热吗|带把伞|带伞|有雨|会有雨|会下|会不会|怎么样|怎样|如何|好不好|行不行|要不要|需不需要|需要|要|查一下|查查|看看|看一下|告诉我|帮我|请问|一下|大概|预计|会|吗|呢|啊|呀|吧|的|了|\s)+/g;
 
 function matchWeather(t) {
     var weatherish = /天气|下雨|下雪|多少度|气温|冷不冷|热不热|带伞|有雨/.test(t);
     if (!weatherish) {
         return null;
     }
-    for (var i = 0; i < OTHER_CITIES.length; i++) {
-        if (t.indexOf(OTHER_CITIES[i]) >= 0) {
-            return null;
-        }
-    }
-    // Long or place-specific questions keep going to the AI, which has the
-    // geocoding weather tool; the local path answers phone-location weather
-    // for short, day-scoped asks only.
-    var scoped = /今天|今日|明天|明早|后天|现在|今晚/.test(t) || t.length <= 8;
-    if (!scoped) {
+    var residual = t.replace(WEATHER_LOCAL_TOKENS, '');
+    if (residual.length > 0) {
         return null;
     }
     var dayOffset = 0;
@@ -433,6 +492,9 @@ function matchWeather(t) {
 }
 
 function matchCoach(t) {
+    if (/daily brief|health brief|today's briefing/i.test(t)) {
+        return {kind: 'coach', brief: true};
+    }
     if (/今日简报|健康简报|今日健康|今天的简报|每日简报/.test(t)) {
         return {kind: 'coach', brief: true};
     }
@@ -471,6 +533,7 @@ function match(text, nowMs) {
         matchList(t) ||
         matchPomodoro(t) ||
         matchDelayedReminder(t, now) ||
+        matchReminder(t, now) ||
         matchTimer(t) ||
         matchAlarm(t, now) ||
         matchWeather(t) ||

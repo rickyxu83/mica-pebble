@@ -1,7 +1,7 @@
 {
   "name": "mica",
   "author": "Thomas Bolger and Mica contributors",
-  "version": "0.3.6",
+  "version": "0.3.11",
   "keywords": [
     "pebble-app"
   ],
@@ -48,6 +48,11 @@
       {
         "name": "LegacyPebbleKit",
         "reason": "To communicate with the optional Android companion.",
+        "required": false
+      },
+      {
+        "name": "WatchMicrophone",
+        "reason": "To stream raw watch microphone audio to your configured speech-to-text endpoint.",
         "required": false
       }
     ],
@@ -192,7 +197,31 @@
       "HEALTH_DISTANCE_TODAY",
       "HEALTH_WORKOUT_COUNT_7D",
       "HEALTH_LAST_WORKOUT_AGO_MINUTES",
-      "HEALTH_LAST_WORKOUT_DURATION_MINUTES"
+      "HEALTH_LAST_WORKOUT_DURATION_MINUTES",
+      "STT_ENABLED",
+      "STT_BASE_URL",
+      "STT_API_KEY",
+      "STT_MODEL",
+      "STT_RESULT",
+      "STT_FALLBACK",
+      "STT_CANCEL",
+      "STT_ROUND",
+      "STT_LEVEL",
+      "STT_END",
+      "STT_STOP_REASON",
+      "STT_CAP_START",
+      "STT_CAP_DATA",
+      "STT_CAP_END",
+      "CONFIG_OPEN",
+      "CONFIG_CLOSED",
+      "REC_BACKLIGHT_COLOR",
+      "TTS_BASE_URL",
+      "TTS_API_KEY",
+      "TTS_MODEL",
+      "TTS_VOICE",
+      "AUDIO_OUT_START",
+      "AUDIO_OUT_CHUNK",
+      "AUDIO_OUT_END"
     ],
     "resources": {
       "media": [

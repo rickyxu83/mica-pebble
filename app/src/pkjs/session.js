@@ -22,10 +22,11 @@ var messageQueue = require('./lib/message_queue').Queue;
 var runtimeRouter = require('./agent/runtime_router');
 var diagnostics = require('./agent/diagnostics');
 
-function Session(prompt, threadId, androidRequestId) {
+function Session(prompt, threadId, androidRequestId, promptContext) {
     this.prompt = prompt;
     this.threadId = threadId;
     this.androidRequestId = androidRequestId;
+    this.promptContext = promptContext || '';
     this.ws = undefined;
     this.hasOpenDialog = false;
     this.shouldStandDown = undefined;

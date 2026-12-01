@@ -24,34 +24,83 @@ var cachedUpdatedAt = undefined;
 var MAX_PROMPT_LOCATION_AGE_MS = 30 * 60 * 1000;
 var MAX_PROMPT_ACCURACY_METERS = 25000;
 
-exports.update = function() {
+exports.clear = function() {
+    cachedLon = undefined;
+    cachedLat = undefined;
+    cachedAccuracy = undefined;
+    cachedUpdatedAt = undefined;
+    try {
+        localStorage.removeItem('oldLon');
+        localStorage.removeItem('oldLat');
+        localStorage.removeItem('oldAccuracy');
+        localStorage.removeItem('oldLocationUpdatedAt');
+    } catch (e) {
+        // Ignore storage errors.
+    }
+}
+
+exports.update = function(callback) {
+    if (!config.isLocationEnabled()) {
+        exports.clear();
+        if (callback) {
+            callback(new Error('Location disabled'));
+        }
+        return;
+    }
     // start with whatever we knew before, if anything.
     var oldLon = localStorage.getItem('oldLon');
     var oldLat = localStorage.getItem('oldLat');
     var oldAccuracy = localStorage.getItem('oldAccuracy');
     var oldUpdatedAt = parseInt(localStorage.getItem('oldLocationUpdatedAt'), 10);
-    if (oldLon && oldLat && oldUpdatedAt && Date.now() - oldUpdatedAt < MAX_PROMPT_LOCATION_AGE_MS) {
-        cachedLon = parseFloat(oldLon);
-        cachedLat = parseFloat(oldLat);
-        cachedAccuracy = oldAccuracy ? parseFloat(oldAccuracy) : undefined;
-        cachedUpdatedAt = oldUpdatedAt;
-        console.log("Recent cached location restored: (" + cachedLat + ", " + cachedLon + ")");
+    if (oldLon !== null && oldLat !== null && oldLon !== '' && oldLat !== '' &&
+        oldUpdatedAt && Date.now() - oldUpdatedAt < MAX_PROMPT_LOCATION_AGE_MS) {
+        var parsedLon = parseFloat(oldLon);
+        var parsedLat = parseFloat(oldLat);
+        if (!isNaN(parsedLon) && !isNaN(parsedLat)) {
+            cachedLon = parsedLon;
+            cachedLat = parsedLat;
+            cachedAccuracy = oldAccuracy ? parseFloat(oldAccuracy) : undefined;
+            cachedUpdatedAt = oldUpdatedAt;
+        }
     }
-    
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation || !navigator.geolocation.getCurrentPosition) {
+        if (callback) {
+            callback(new Error('Geolocation unavailable'));
+        }
+        return;
+    }
+
     navigator.geolocation.getCurrentPosition(function(pos) {
+        if (!config.isLocationEnabled()) {
+            exports.clear();
+            if (callback) {
+                callback(new Error('Location disabled'));
+            }
+            return;
+        }
         cachedLat = pos.coords.latitude;
         cachedLon = pos.coords.longitude;
         cachedAccuracy = pos.coords.accuracy;
         cachedUpdatedAt = Date.now();
-        console.log("position updated: (" + cachedLat + ", " + cachedLon + "), accuracy=" + cachedAccuracy);
-        localStorage.setItem('oldLon', cachedLon);
-        localStorage.setItem('oldLat', cachedLat);
-        if (cachedAccuracy !== undefined) {
-            localStorage.setItem('oldAccuracy', cachedAccuracy);
+        try {
+            localStorage.setItem('oldLon', cachedLon);
+            localStorage.setItem('oldLat', cachedLat);
+            if (cachedAccuracy !== undefined) {
+                localStorage.setItem('oldAccuracy', cachedAccuracy);
+            }
+            localStorage.setItem('oldLocationUpdatedAt', cachedUpdatedAt);
+        } catch (e) {
+            // Best-effort cache.
         }
-        localStorage.setItem('oldLocationUpdatedAt', cachedUpdatedAt);
+        if (callback) {
+            callback(null, exports.getPos());
+        }
     }, function (err) {
-        console.log("Failed to update location: " + err);
+        console.log("Failed to update location: " + (err && err.message ? err.message : err));
+        if (callback) {
+            callback(err || new Error('Failed to update location'));
+        }
     }, {
         enableHighAccuracy: true,
         maximumAge: 60000,
@@ -60,7 +109,13 @@ exports.update = function() {
 }
 
 exports.isReady = function() {
-    return !!(cachedLon && cachedLat);
+    return typeof cachedLon === 'number' && !isNaN(cachedLon) &&
+        typeof cachedLat === 'number' && !isNaN(cachedLat);
+}
+
+exports.isFresh = function() {
+    return exports.isReady() && !!cachedUpdatedAt &&
+        (Date.now() - cachedUpdatedAt <= MAX_PROMPT_LOCATION_AGE_MS);
 }
 
 exports.getPos = function() {

@@ -162,7 +162,7 @@ function fetchStaticMap(place, callback) {
         '&size=' + encodeURIComponent(size.width + 'x' + size.height) +
         '&maptype=mapnik' +
         '&markers=' + encodeURIComponent(markers);
-    if (location.isReady()) {
+    if (config.isLocationEnabled() && location.isReady()) {
         var pos = location.getPos();
         url += '&mlat0=' + encodeURIComponent(pos.lat) + '&mlon0=' + encodeURIComponent(pos.lon);
     }
@@ -179,6 +179,17 @@ function fetchStaticMap(place, callback) {
     });
 }
 
+function safeErrorText(req) {
+    try {
+        if (!req.responseType || req.responseType === 'text') {
+            return String(req.responseText || '').substring(0, 120);
+        }
+    } catch (e) {
+        // Reading responseText throws InvalidStateError when responseType === 'arraybuffer'.
+    }
+    return '';
+}
+
 function fetchBytes(url, callback) {
     var finished = false;
     var req = new XMLHttpRequest();
@@ -189,33 +200,46 @@ function fetchBytes(url, callback) {
         finished = true;
         callback(err, value);
     }
-    req.open('GET', url, true);
-    req.timeout = 15000;
+    if (!/^https?:\/\//i.test(url)) {
+        finish(new Error('Invalid static map URL'));
+        return;
+    }
     try {
-        req.responseType = 'arraybuffer';
+        req.open('GET', url, true);
+        req.timeout = 15000;
+        try {
+            req.responseType = 'arraybuffer';
+        } catch (e) {
+            // Older PebbleKit JS hosts ignore responseType; responseText fallback below handles them.
+        }
+        if (req.overrideMimeType) {
+            req.overrideMimeType('text/plain; charset=x-user-defined');
+        }
+        req.onload = function() {
+            if (req.readyState !== 4) {
+                return;
+            }
+            if (req.status < 200 || req.status >= 300) {
+                var detail = safeErrorText(req);
+                finish(new Error('HTTP ' + req.status + (detail ? ': ' + detail : '')));
+                return;
+            }
+            try {
+                finish(null, responseToBytes(req));
+            } catch (e) {
+                finish(e);
+            }
+        };
+        req.onerror = function() {
+            finish(new Error('network error'));
+        };
+        req.ontimeout = function() {
+            finish(new Error('request timed out'));
+        };
+        req.send();
     } catch (e) {
-        // Older PebbleKit JS hosts ignore responseType; responseText fallback below handles them.
+        finish(e);
     }
-    if (req.overrideMimeType) {
-        req.overrideMimeType('text/plain; charset=x-user-defined');
-    }
-    req.onload = function() {
-        if (req.readyState !== 4) {
-            return;
-        }
-        if (req.status < 200 || req.status >= 300) {
-            finish(new Error('HTTP ' + req.status + ': ' + String(req.responseText || '').substring(0, 120)));
-            return;
-        }
-        finish(null, responseToBytes(req));
-    };
-    req.onerror = function() {
-        finish(new Error('network error'));
-    };
-    req.ontimeout = function() {
-        finish(new Error('request timed out'));
-    };
-    req.send();
 }
 
 function responseToBytes(req) {

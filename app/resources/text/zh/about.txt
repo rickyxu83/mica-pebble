@@ -19,7 +19,7 @@ Mica contributors
 ## 上游图标与美术
 Sarah Bolger
 Stasia Michalska <lcp.world>
-## 像素猫与中文界面
+## 界面与中文支持
 Mica contributors 原创
 ## 字体
 AmberW — GOTHIC_36，SIL OFL 1.1。

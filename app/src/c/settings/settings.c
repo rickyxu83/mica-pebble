@@ -66,6 +66,37 @@ ThemeColour settings_get_theme_colour() {
   return result;
 }
 
+RecBacklightColor settings_get_rec_backlight_color() {
+  int result = persist_read_int(PERSIST_KEY_REC_BACKLIGHT_COLOR);
+  if (result < RecBacklightColorRed || result > RecBacklightColorAmber) {
+    return RecBacklightColorRed;
+  }
+  return result;
+}
+
+void settings_apply_backlight_color(uint8_t intensity) {
+#ifdef PBL_RGB_BACKLIGHT
+  uint32_t rgb = 0;
+  switch (settings_get_rec_backlight_color()) {
+    case RecBacklightColorGreen:
+      rgb = ((uint32_t)intensity) << 8;
+      break;
+    case RecBacklightColorAmber: {
+      uint32_t green = ((uint32_t)intensity * 110U) / 255U;
+      rgb = (((uint32_t)intensity) << 16) | (green << 8);
+      break;
+    }
+    case RecBacklightColorRed:
+    default:
+      rgb = ((uint32_t)intensity) << 16;
+      break;
+  }
+  light_set_color_rgb888(rgb);
+#else
+  (void)intensity;
+#endif
+}
+
 int settings_get_idle_exit_timeout() {
   // Default ON at 30 s: the firmware's own app idle timeout does not
   // fire while Mica is in the foreground on the owner's watch (it does
@@ -106,6 +137,12 @@ bool settings_get_quiet_listen() {
   return persist_read_bool(PERSIST_KEY_QUIET_LISTEN);
 }
 
+bool settings_get_stt_enabled() {
+  // Default OFF: raw mic streaming is used only when the phone confirms
+  // a Whisper-compatible STT endpoint is configured.
+  return persist_read_bool(PERSIST_KEY_STT_ENABLED);
+}
+
 int settings_get_ui_language() {
   if (!persist_exists(PERSIST_KEY_UI_LANGUAGE)) {
     return 1;
@@ -119,33 +156,40 @@ const char* settings_get_assistant_runtime() {
     s_assistant_runtime[sizeof(s_assistant_runtime) - 1] = '\0';
     return s_assistant_runtime;
   }
-  return "automatic";
+  return "companionless";
 }
 
 static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
   for (Tuple *tuple = dict_read_first(iter); tuple; tuple = dict_read_next(iter)) {
-    if (tuple->key == MESSAGE_KEY_QUICK_LAUNCH_BEHAVIOUR) {
+    if (tuple->key == MESSAGE_KEY_QUICK_LAUNCH_BEHAVIOUR && tuple->type == TUPLE_CSTRING) {
       int value = atoi(tuple->value->cstring);
       persist_write_int(PERSIST_KEY_QUICK_LAUNCH_BEHAVIOUR, value);
-    } else if (tuple->key == MESSAGE_KEY_ALARM_VIBE_PATTERN) {
+    } else if (tuple->key == MESSAGE_KEY_ALARM_VIBE_PATTERN && tuple->type == TUPLE_CSTRING) {
       persist_write_int(PERSIST_KEY_ALARM_VIBE_PATTERN, atoi(tuple->value->cstring));
-    } else if (tuple->key == MESSAGE_KEY_TIMER_VIBE_PATTERN) {
+    } else if (tuple->key == MESSAGE_KEY_TIMER_VIBE_PATTERN && tuple->type == TUPLE_CSTRING) {
       persist_write_int(PERSIST_KEY_TIMER_VIBE_PATTERN, atoi(tuple->value->cstring));
     } else if (tuple->key == MESSAGE_KEY_CONFIRM_TRANSCRIPTS) {
       persist_write_bool(PERSIST_KEY_CONFIRM_TRANSCRIPTS, tuple->value->int8);
     } else if (tuple->key == MESSAGE_KEY_USE_SYSTEM_CJK_FONT) {
       // Applied on next launch so custom fonts reload consistently.
       persist_write_bool(PERSIST_KEY_USE_SYSTEM_CJK_FONT, tuple->value->int8);
-    } else if (tuple->key == MESSAGE_KEY_THEME_COLOUR) {
+    } else if (tuple->key == MESSAGE_KEY_THEME_COLOUR && tuple->type == TUPLE_CSTRING) {
       persist_write_int(PERSIST_KEY_THEME_COLOUR, atoi(tuple->value->cstring));
-    } else if (tuple->key == MESSAGE_KEY_IDLE_EXIT_TIMEOUT) {
+    } else if (tuple->key == MESSAGE_KEY_REC_BACKLIGHT_COLOR) {
+      int value = tuple->type == TUPLE_CSTRING ? atoi(tuple->value->cstring) : (int)tuple->value->int32;
+      persist_write_int(PERSIST_KEY_REC_BACKLIGHT_COLOR, value);
+      settings_apply_backlight_color(255);
+      light_enable_interaction();
+    } else if (tuple->key == MESSAGE_KEY_IDLE_EXIT_TIMEOUT && tuple->type == TUPLE_CSTRING) {
       persist_write_int(PERSIST_KEY_IDLE_EXIT_TIMEOUT, atoi(tuple->value->cstring));
     } else if (tuple->key == MESSAGE_KEY_QUIET_LISTEN) {
       persist_write_bool(PERSIST_KEY_QUIET_LISTEN, tuple->value->int8);
-    } else if (tuple->key == MESSAGE_KEY_UI_LANGUAGE) {
+    } else if (tuple->key == MESSAGE_KEY_STT_ENABLED) {
+      persist_write_bool(PERSIST_KEY_STT_ENABLED, tuple->value->int8);
+    } else if (tuple->key == MESSAGE_KEY_UI_LANGUAGE && tuple->type == TUPLE_CSTRING) {
       // Applied on the next app launch so custom fonts reload consistently.
       persist_write_int(PERSIST_KEY_UI_LANGUAGE, atoi(tuple->value->cstring));
-    } else if (tuple->key == MESSAGE_KEY_ASSISTANT_RUNTIME) {
+    } else if (tuple->key == MESSAGE_KEY_ASSISTANT_RUNTIME && tuple->type == TUPLE_CSTRING) {
       persist_write_string(PERSIST_KEY_ASSISTANT_RUNTIME, tuple->value->cstring);
     }
   }

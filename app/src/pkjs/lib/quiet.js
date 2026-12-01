@@ -60,7 +60,7 @@ function saveRecord(value) {
 
 function invoke(args) {
     if (typeof Pebble === 'undefined' || !Pebble.invokeAction) {
-        return Promise.reject(new Error('no plugin API'));
+        return null;
     }
     return Pebble.invokeAction(args);
 }
@@ -166,16 +166,24 @@ function apply(changes, done) {
             one(false);
             return;
         }
-        Promise.resolve(call).then(function (res) {
-            var ok = !!(res && res.ok);
-            if (!ok) {
-                log(change.args.instanceId + ' refused: ' + JSON.stringify(res));
-            }
-            one(ok);
-        }, function (err) {
-            log(change.args.instanceId + ' failed: ' + ((err && err.message) || err));
+        if (!call) {
             one(false);
-        });
+            return;
+        }
+        if (typeof call.then === 'function') {
+            call.then(function (res) {
+                var ok = !!(res && res.ok);
+                if (!ok) {
+                    log(change.args.instanceId + ' refused: ' + JSON.stringify(res));
+                }
+                one(ok);
+            }, function (err) {
+                log(change.args.instanceId + ' failed: ' + ((err && err.message) || err));
+                one(false);
+            });
+        } else {
+            one(!!(call && call.ok));
+        }
     });
 }
 
@@ -221,22 +229,36 @@ function finishStart() {
     }
 }
 
+var desiredQuiet = false;
+
 // Turns Quiet Time on and its notifications off; done() when the watch
 // should start listening. With no plugin API (e.g. the emulator) or nothing
 // to change, done() runs immediately so dictation is never blocked.
 function start(done) {
+    desiredQuiet = true;
     stopAfterStart = false;
     if (restoring) {
         restoring.push(function () {
-            start(done);
+            if (desiredQuiet) {
+                start(done);
+            } else if (done) {
+                done();
+            }
         });
         return;
     }
-    waiters.push(done);
+    if (done) {
+        waiters.push(done);
+    }
     if (starting) {
         return;
     }
-    if (loadRecord()) {
+    var existing = loadRecord();
+    if (existing) {
+        if (existing.tries) {
+            delete existing.tries;
+            saveRecord(existing);
+        }
         armSafety();
         finishStart();
         return;
@@ -288,6 +310,7 @@ function start(done) {
 // is tried again (and on the next start) rather than leaving Quiet Time's
 // notifications hidden for good.
 function stop(done) {
+    desiredQuiet = false;
     if (starting) {
         stopAfterStart = true;
         if (done) {

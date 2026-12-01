@@ -45,7 +45,7 @@ static void prv_handle_image_chunk(int image_id, size_t offset, DictionaryIterat
 static void prv_handle_image_complete(int image_id);
 static bool prv_handle_memory_pressure(void *context);
 
-static EventHandle *s_appmessage_handle;
+static EventHandle s_appmessage_handle;
 static LinkedRoot *s_image_list;
 static ManagedImage *s_cached_image_ref = NULL;
 
@@ -57,7 +57,16 @@ void image_manager_init() {
 }
 
 void image_manager_deinit() {
-  events_app_message_unsubscribe(s_appmessage_handle);
+  memory_pressure_unregister_callback(prv_handle_memory_pressure);
+  if (s_appmessage_handle) {
+    events_app_message_unsubscribe(s_appmessage_handle);
+    s_appmessage_handle = NULL;
+  }
+  if (s_image_list) {
+    image_manager_destroy_all_images();
+    free(s_image_list);
+    s_image_list = NULL;
+  }
 }
 
 void image_manager_register_callback(int image_id, ImageManagerCallback callback, void *context) {
@@ -165,12 +174,18 @@ static void prv_inbox_received(DictionaryIterator *iterator, void *context) {
   BOBBY_LOG(APP_LOG_LEVEL_DEBUG, "handling something for image_id: %d", image_id);
   tuple = dict_find(iterator, MESSAGE_KEY_IMAGE_START_BYTE_SIZE);
   if (tuple) {
-    prv_handle_new_image(image_id, tuple->value->int32, iterator);
+    if (tuple->value->int32 <= 0) {
+      return;
+    }
+    prv_handle_new_image(image_id, (size_t)tuple->value->int32, iterator);
     return;
   }
   tuple = dict_find(iterator, MESSAGE_KEY_IMAGE_CHUNK_OFFSET);
   if (tuple) {
-    prv_handle_image_chunk(image_id, tuple->value->int32, iterator);
+    if (tuple->value->int32 < 0) {
+      return;
+    }
+    prv_handle_image_chunk(image_id, (size_t)tuple->value->int32, iterator);
     return;
   }
   tuple = dict_find(iterator, MESSAGE_KEY_IMAGE_COMPLETE);
@@ -181,10 +196,14 @@ static void prv_inbox_received(DictionaryIterator *iterator, void *context) {
 }
 
 static void prv_handle_new_image(int image_id, size_t size, DictionaryIterator *iterator) {
-  Tuple *tuple = dict_find(iterator, MESSAGE_KEY_IMAGE_WIDTH);
-  int16_t width = tuple->value->int32;
-  tuple = dict_find(iterator, MESSAGE_KEY_IMAGE_HEIGHT);
-  int16_t height = tuple->value->int32;
+  Tuple *w_tuple = dict_find(iterator, MESSAGE_KEY_IMAGE_WIDTH);
+  Tuple *h_tuple = dict_find(iterator, MESSAGE_KEY_IMAGE_HEIGHT);
+  if (!w_tuple || !h_tuple) {
+    BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Missing dimensions for image %d", image_id);
+    return;
+  }
+  int16_t width = w_tuple->value->int32;
+  int16_t height = h_tuple->value->int32;
   BOBBY_LOG(APP_LOG_LEVEL_DEBUG, "New image: %d, size: %d, width: %d, height: %d", image_id, size, width, height);
   ManagedImage *image = bmalloc(sizeof(ManagedImage));
   if (!image) {
@@ -196,7 +215,7 @@ static void prv_handle_new_image(int image_id, size_t size, DictionaryIterator *
     BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Failed to allocate memory for image data");
   }
   image->image_id = image_id;
-  image->status = ImageStatusDestroyed;
+  image->status = ImageStatusCreated;
   image->callback = NULL;
   image->size = size;
   image->bitmap = NULL;
@@ -220,7 +239,7 @@ static void prv_handle_image_chunk(int image_id, size_t offset, DictionaryIterat
     BOBBY_LOG(APP_LOG_LEVEL_INFO, "Got data for image id %d with no chunk data!", image_id);
     return;
   }
-  if (offset + tuple->length > image->size) {
+  if (offset > image->size || tuple->length > image->size - offset) {
     BOBBY_LOG(APP_LOG_LEVEL_INFO, "Image data chunk too large: %d + %d > %d", offset, tuple->length, image->size);
     return;
   }
@@ -235,10 +254,9 @@ static void prv_handle_image_complete(int image_id) {
     BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Got complete for unknown image id %d", image_id);
     return;
   }
-  if (!image->data) {
+  if (!image->data && !image->bitmap) {
     BOBBY_LOG(APP_LOG_LEVEL_INFO, "Got complete for image we couldn't allocate; destroying.");
-    prv_destroy_image(image);
-    linked_list_remove(s_image_list, prv_find_image_index(image_id));
+    image_manager_destroy_image(image_id);
     return;
   }
   if (!image->bitmap) {
@@ -253,6 +271,7 @@ static void prv_handle_image_complete(int image_id) {
     }
     if (!image->bitmap) {
       BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Failed to create bitmap from image data");
+      image_manager_destroy_image(image_id);
       return;
     }
     GRect bounds = gbitmap_get_bounds(image->bitmap);
@@ -260,8 +279,8 @@ static void prv_handle_image_complete(int image_id) {
     int bytes_per_row = gbitmap_get_bytes_per_row(image->bitmap);
     GColor *palette = gbitmap_get_palette(image->bitmap);
     BOBBY_LOG(APP_LOG_LEVEL_DEBUG, "Bitmap created: %d x %d, format: %d, bytes_per_row: %d", bounds.size.w, bounds.size.h, format, bytes_per_row);
-    if (format == GBitmapFormat2BitPalette) {
-      BOBBY_LOG(APP_LOG_LEVEL_DEBUG, "Palette: %d, %d, %d, %d", palette[0], palette[1], palette[2], palette[3]);
+    if (format == GBitmapFormat2BitPalette && palette) {
+      BOBBY_LOG(APP_LOG_LEVEL_DEBUG, "Palette: %d, %d, %d, %d", palette[0].argb, palette[1].argb, palette[2].argb, palette[3].argb);
     }
     image->status = ImageStatusCompleted;
   }

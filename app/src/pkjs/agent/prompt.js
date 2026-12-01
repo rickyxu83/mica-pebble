@@ -35,14 +35,26 @@ function getLocalTimeSentence() {
     return 'The phone/watch local time is ' + now.toString() + '. The local IANA timezone is ' + timezone + ' and the current UTC offset is ' + offset + '. For alarms, timers, and reminders, interpret relative times like tomorrow using this local watch timezone unless the user explicitly names another timezone. ';
 }
 
-function getPickerOptionMaxChars() {
+function getPickerOptionMaxChars(promptContext) {
+    if (promptContext) {
+        var m = /(?:^|;)opt=(\d+)/.exec(String(promptContext));
+        if (m) {
+            var parsed = parseInt(m[1], 10);
+            if (parsed >= 8 && parsed <= 64) {
+                return parsed;
+            }
+        }
+    }
     var platform = '';
     try {
-        platform = Pebble && Pebble.platform ? Pebble.platform : '';
+        if (typeof Pebble !== 'undefined' && Pebble.getActiveWatchInfo) {
+            var info = Pebble.getActiveWatchInfo();
+            platform = (info && info.platform) || '';
+        }
     } catch (e) {
         platform = '';
     }
-    if (platform === 'emery') {
+    if (platform === 'emery' || platform === 'gabbro') {
         return 28;
     }
     if (platform === 'basalt') {
@@ -51,10 +63,10 @@ function getPickerOptionMaxChars() {
     return 18;
 }
 
-exports.buildSystemInstruction = function() {
+exports.buildSystemInstruction = function(promptContext) {
     var language = config.getSetting('LANGUAGE_CODE', 'automatic');
     var units = config.getSetting('UNIT_PREFERENCE', '');
-    var pickerOptionMax = getPickerOptionMaxChars();
+    var pickerOptionMax = getPickerOptionMaxChars(promptContext);
     var parts = [
         'You are Mica, an assistant running from a Pebble smartwatch.',
         'The user prompt is transcribed from watch voice input, so silently correct obvious speech recognition errors.',

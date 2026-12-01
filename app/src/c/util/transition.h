@@ -23,6 +23,11 @@ void mica_animate_window_pop(Window *window);
 // stronger overshoot, so the logo visibly leads and the page follows.
 // Registrations outside a mica_animate_window_push are ignored.
 void mica_transition_register_lead_layer(Layer *layer);
+// Cancel any in-flight transition targeting this window (safe to call from
+// disappear/unload before destroying layers).
+void mica_transition_cancel_for_window(Window *window);
+// True while an entrance/exit slide animation currently owns this window.
+bool mica_transition_is_active_for_window(Window *window);
 
 // The settle curves themselves, as AnimationCurveFunction callbacks for
 // animation_set_custom_curve() (which selects the custom-curve type

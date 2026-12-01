@@ -19,7 +19,7 @@ var config = require('../config');
 
 var INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 var GENERATE_CONTENT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models/';
-var FALLBACK_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'];
+var FALLBACK_MODELS = ['gemini-3.1-flash-lite', 'gemini-2.5-flash'];
 var GEMINI_REQUEST_TIMEOUT_MS = 45000;
 
 function extractText(response) {
@@ -106,16 +106,23 @@ function buildGenerateContentContents(input) {
             return;
         }
         if (item.type === 'function_result') {
-            contents.push({
-                role: 'user',
-                parts: [{
-                    functionResponse: {
-                        id: item.call_id || undefined,
-                        name: item.name,
-                        response: buildFunctionResponse(item.result)
-                    }
-                }]
-            });
+            var part = {
+                functionResponse: {
+                    id: item.call_id || undefined,
+                    name: item.name,
+                    response: buildFunctionResponse(item.result)
+                }
+            };
+            var prev = contents.length > 0 ? contents[contents.length - 1] : null;
+            if (prev && prev.role === 'user' && Array.isArray(prev.parts) &&
+                prev.parts.length > 0 && prev.parts[0].functionResponse) {
+                prev.parts.push(part);
+            } else {
+                contents.push({
+                    role: 'user',
+                    parts: [part]
+                });
+            }
         }
     });
     return contents;
@@ -336,6 +343,22 @@ function looksLikeLeakedClarificationCall(text) {
 
 function extractHistoryItems(response) {
     if (response.steps && Array.isArray(response.steps)) {
+        var modelParts = [];
+        response.steps.forEach(function(step) {
+            var call = step.function_call || step.functionCall || (step.type === 'function_call' ? step : null);
+            if (call && call.name) {
+                modelParts.push({
+                    functionCall: {
+                        id: call.id || undefined,
+                        name: call.name,
+                        args: call.arguments || call.args || {}
+                    }
+                });
+            }
+        });
+        if (modelParts.length > 0) {
+            return [{role: 'model', parts: modelParts}];
+        }
         return response.steps;
     }
     var items = [];
@@ -348,15 +371,6 @@ function extractHistoryItems(response) {
         }
     });
     return items;
-}
-
-function hasGenerateContentToolError(error) {
-    var text = (error.message + ' ' + error.code + ' ' + error.messageText).toLowerCase();
-    return error.status === 400 &&
-        (text.indexOf('tool') !== -1 ||
-            text.indexOf('function') !== -1 ||
-            text.indexOf('google_search') !== -1 ||
-            text.indexOf('function_declarations') !== -1);
 }
 
 function generateInteractions(apiKey, model, input, options, callback) {
@@ -403,38 +417,42 @@ function generateInteractionsWithInput(apiKey, model, interactionInput, options,
         finished = true;
         callback(err, value);
     }
-    req.open('POST', INTERACTIONS_URL, true);
-    req.timeout = GEMINI_REQUEST_TIMEOUT_MS;
-    req.setRequestHeader('Content-Type', 'application/json');
-    req.setRequestHeader('x-goog-api-key', apiKey);
-    req.onload = function() {
-        if (req.readyState !== 4) {
-            return;
-        }
-        if (req.status < 200 || req.status >= 300) {
-            finish(parseError(req.status, req.responseText, model));
-            return;
-        }
-        try {
-            var response = JSON.parse(req.responseText);
-            finish(null, {
-                text: extractText(response),
-                functionCalls: extractFunctionCalls(response),
-                interactionId: response.id || null,
-                historyItems: extractHistoryItems(response),
-                raw: response
-            });
-        } catch (e) {
-            finish(e);
-        }
-    };
-    req.onerror = function() {
-        finish(new Error('Gemini request failed before a response was received.'));
-    };
-    req.ontimeout = function() {
-        finish(new Error('Gemini request timed out. Please try again.'));
-    };
-    req.send(JSON.stringify(body));
+    try {
+        req.open('POST', INTERACTIONS_URL, true);
+        req.timeout = GEMINI_REQUEST_TIMEOUT_MS;
+        req.setRequestHeader('Content-Type', 'application/json');
+        req.setRequestHeader('x-goog-api-key', apiKey);
+        req.onload = function() {
+            if (req.readyState !== 4) {
+                return;
+            }
+            if (req.status < 200 || req.status >= 300) {
+                finish(parseError(req.status, req.responseText, model));
+                return;
+            }
+            try {
+                var response = JSON.parse(req.responseText);
+                finish(null, {
+                    text: extractText(response),
+                    functionCalls: extractFunctionCalls(response),
+                    interactionId: response.id || null,
+                    historyItems: extractHistoryItems(response),
+                    raw: response
+                });
+            } catch (e) {
+                finish(e);
+            }
+        };
+        req.onerror = function() {
+            finish(new Error('Gemini request failed before a response was received.'));
+        };
+        req.ontimeout = function() {
+            finish(new Error('Gemini request timed out. Please try again.'));
+        };
+        req.send(JSON.stringify(body));
+    } catch (e) {
+        finish(e);
+    }
 }
 
 exports.generate = function(input, options, callback) {
@@ -457,7 +475,7 @@ exports.generate = function(input, options, callback) {
 
 function generateWithModels(apiKey, models, input, options, callback) {
     var model = models.shift();
-    generateContent(apiKey, model, models.slice(0), input, options, function(err, response) {
+    generateContent(apiKey, model, input, options, function(err, response) {
         if (!err) {
             if (hasUsableResponse(response)) {
                 callback(null, response);
@@ -499,7 +517,7 @@ function hasUsableResponse(response) {
             (response.functionCalls && response.functionCalls.length > 0)));
 }
 
-function generateContent(apiKey, model, models, input, options, callback) {
+function generateContent(apiKey, model, input, options, callback) {
     var body = {
         contents: buildGenerateContentContents(input),
         generationConfig: {
@@ -526,43 +544,42 @@ function generateContent(apiKey, model, models, input, options, callback) {
         finished = true;
         callback(err, value);
     }
-    req.open('POST', GENERATE_CONTENT_BASE_URL + encodeURIComponent(model) + ':generateContent', true);
-    req.timeout = GEMINI_REQUEST_TIMEOUT_MS;
-    req.setRequestHeader('Content-Type', 'application/json');
-    req.setRequestHeader('x-goog-api-key', apiKey);
-    req.onload = function() {
-        if (req.readyState !== 4) {
-            return;
-        }
-        if (req.status < 200 || req.status >= 300) {
-            var error = parseError(req.status, req.responseText, model);
-            if (models.length > 0 && shouldFallback(error)) {
-                generateContent(apiKey, models.shift(), models, input, options, callback);
+    try {
+        req.open('POST', GENERATE_CONTENT_BASE_URL + encodeURIComponent(model) + ':generateContent', true);
+        req.timeout = GEMINI_REQUEST_TIMEOUT_MS;
+        req.setRequestHeader('Content-Type', 'application/json');
+        req.setRequestHeader('x-goog-api-key', apiKey);
+        req.onload = function() {
+            if (req.readyState !== 4) {
                 return;
             }
-            finish(error);
-            return;
-        }
-        try {
-            var response = JSON.parse(req.responseText);
-            finish(null, {
-                text: extractText(response),
-                functionCalls: extractFunctionCalls(response),
-                interactionId: null,
-                historyItems: extractHistoryItems(response),
-                raw: response
-            });
-        } catch (e) {
-            finish(e);
-        }
-    };
-    req.onerror = function() {
-        finish(new Error('Gemini request failed before a response was received.'));
-    };
-    req.ontimeout = function() {
-        finish(new Error('Gemini request timed out. Please try again.'));
-    };
-    req.send(JSON.stringify(body));
+            if (req.status < 200 || req.status >= 300) {
+                finish(parseError(req.status, req.responseText, model));
+                return;
+            }
+            try {
+                var response = JSON.parse(req.responseText);
+                finish(null, {
+                    text: extractText(response),
+                    functionCalls: extractFunctionCalls(response),
+                    interactionId: null,
+                    historyItems: extractHistoryItems(response),
+                    raw: response
+                });
+            } catch (e) {
+                finish(e);
+            }
+        };
+        req.onerror = function() {
+            finish(new Error('Gemini request failed before a response was received.'));
+        };
+        req.ontimeout = function() {
+            finish(new Error('Gemini request timed out. Please try again.'));
+        };
+        req.send(JSON.stringify(body));
+    } catch (e) {
+        finish(e);
+    }
 }
 
 function parseError(status, responseText, model) {

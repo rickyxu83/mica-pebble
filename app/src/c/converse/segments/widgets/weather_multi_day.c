@@ -101,6 +101,7 @@ void weather_multi_day_widget_destroy(WeatherMultiDayWidget* layer) {
       gdraw_command_image_destroy(data->icons[i]);
     }
   }
+  layer_destroy(layer);
 }
 
 void weather_multi_day_widget_update(WeatherMultiDayWidget* layer) {

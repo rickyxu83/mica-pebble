@@ -93,53 +93,60 @@ var CONDITION_MAP = {
     "SUN": WEATHER_CONDITION_SUN
 }
 
-exports.singleDay = function(session, params) {
-    var condInt = INTEGERS_TO_CONDITIONS[params['condition']];
-    var condition = CONDITION_MAP[condInt];
+function resolveCondition(code) {
+    var condInt = INTEGERS_TO_CONDITIONS[code];
+    return CONDITION_MAP[condInt] || WEATHER_CONDITION_WEATHER_ICON;
+}
 
-    console.log("Sending widget data...");
+exports.singleDay = function(session, params) {
+    params = params || {};
+    var condition = resolveCondition(params['condition']);
+
     session.enqueue({
         "WEATHER_WIDGET": WEATHER_WIDGET_SINGLE_DAY,
-        "WEATHER_WIDGET_DAY_HIGH": params['high'],
-        "WEATHER_WIDGET_DAY_LOW": params['low'],
-        "WEATHER_WIDGET_LOCATION": params['location'].toUpperCase(),
-        "WEATHER_WIDGET_DAY_SUMMARY": params['summary'],
-        "WEATHER_WIDGET_TEMP_UNIT": params['unit'],
+        "WEATHER_WIDGET_DAY_HIGH": params['high'] || 0,
+        "WEATHER_WIDGET_DAY_LOW": params['low'] || 0,
+        "WEATHER_WIDGET_LOCATION": String(params['location'] || '').toUpperCase(),
+        "WEATHER_WIDGET_DAY_SUMMARY": String(params['summary'] || ''),
+        "WEATHER_WIDGET_TEMP_UNIT": String(params['unit'] || 'C'),
         "WEATHER_WIDGET_DAY_ICON": condition,
-        "WEATHER_WIDGET_DAY_OF_WEEK": params['day']
+        "WEATHER_WIDGET_DAY_OF_WEEK": String(params['day'] || '')
     });
 }
 
 exports.current = function(session, params) {
-    var condInt = INTEGERS_TO_CONDITIONS[params['condition']];
-    var condition = CONDITION_MAP[condInt];
+    params = params || {};
+    var condition = resolveCondition(params['condition']);
 
-    console.log("Sending widget data...");
     session.enqueue({
         "WEATHER_WIDGET": WEATHER_WIDGET_CURRENT,
-        "WEATHER_WIDGET_CURRENT_TEMP": params['temperature'],
-        "WEATHER_WIDGET_FEELS_LIKE": params['feels_like'],
-        "WEATHER_WIDGET_LOCATION": params['location'].toUpperCase(),
-        "WEATHER_WIDGET_DAY_SUMMARY": params['description'],
-        "WEATHER_WIDGET_TEMP_UNIT": params['unit'],
-        "WEATHER_WIDGET_WIND_SPEED": params['wind_speed'],
-        "WEATHER_WIDGET_WIND_SPEED_UNIT": params['wind_speed_unit'],
+        "WEATHER_WIDGET_CURRENT_TEMP": params['temperature'] || 0,
+        "WEATHER_WIDGET_FEELS_LIKE": params['feels_like'] !== undefined ? params['feels_like'] : (params['temperature'] || 0),
+        "WEATHER_WIDGET_LOCATION": String(params['location'] || '').toUpperCase(),
+        "WEATHER_WIDGET_DAY_SUMMARY": String(params['description'] || ''),
+        "WEATHER_WIDGET_TEMP_UNIT": String(params['unit'] || 'C'),
+        "WEATHER_WIDGET_WIND_SPEED": params['wind_speed'] || 0,
+        "WEATHER_WIDGET_WIND_SPEED_UNIT": String(params['wind_speed_unit'] || ''),
         "WEATHER_WIDGET_DAY_ICON": condition
     });
 }
 
 exports.multiDay = function(session, params) {
+    params = params || {};
+    var days = Array.isArray(params['days']) ? params['days'] : [];
+    if (days.length < 3) {
+        return;
+    }
     var message = {
         "WEATHER_WIDGET": WEATHER_WIDGET_MULTI_DAY,
-        "WEATHER_WIDGET_LOCATION": params['location'].toUpperCase()
-    }
+        "WEATHER_WIDGET_LOCATION": String(params['location'] || '').toUpperCase()
+    };
     for (var i = 0; i < 3; ++i) {
-        var day = params['days'][i];
-        var condInt = INTEGERS_TO_CONDITIONS[day['condition']];
-        var condition = CONDITION_MAP[condInt];
-        message[messageKeys.WEATHER_WIDGET_MULTI_DAY + i] = day['day'].substring(0, 3).toUpperCase();
-        message[messageKeys.WEATHER_WIDGET_MULTI_HIGH + i] = day['high'];
-        message[messageKeys.WEATHER_WIDGET_MULTI_LOW + i] = day['low'];
+        var day = days[i] || {};
+        var condition = resolveCondition(day['condition']);
+        message[messageKeys.WEATHER_WIDGET_MULTI_DAY + i] = String(day['day'] || '').substring(0, 3).toUpperCase();
+        message[messageKeys.WEATHER_WIDGET_MULTI_HIGH + i] = day['high'] || 0;
+        message[messageKeys.WEATHER_WIDGET_MULTI_LOW + i] = day['low'] || 0;
         message[messageKeys.WEATHER_WIDGET_MULTI_ICON + i] = condition;
     }
     session.enqueue(message);

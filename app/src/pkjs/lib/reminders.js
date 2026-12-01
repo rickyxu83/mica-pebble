@@ -22,12 +22,21 @@ var REMINDERS_STORAGE_KEY = 'billy_reminders';
 var EXPIRED_REMINDER_TTL = 24 * 60 * 60 * 1000; // 24 hours in milliseconds
 
 function loadReminders() {
-  var stored = localStorage.getItem(REMINDERS_STORAGE_KEY);
-  return stored ? JSON.parse(stored) : [];
+  try {
+    var stored = localStorage.getItem(REMINDERS_STORAGE_KEY);
+    var parsed = stored ? JSON.parse(stored) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
 }
 
 function saveReminders(reminders) {
-  localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(reminders));
+  try {
+    localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(reminders));
+  } catch (e) {
+    // Best-effort persistence.
+  }
 }
 
 function cleanupExpiredReminders() {
@@ -50,14 +59,22 @@ function cleanupExpiredReminders() {
   return activeReminders;
 }
 
-function addReminder(text, time) {
+function addReminder(text, time, callback) {
   // Clean up expired reminders first
   cleanupExpiredReminders();
-  
-  var date = (new Date(time)).toISOString();
-  console.log("Setting a reminder: \"" + text + "\" at " + date);
+
+  var parsedDate = new Date(time);
+  if (isNaN(parsedDate.getTime())) {
+    var invalidErr = new Error('Invalid reminder time: ' + time);
+    if (callback) {
+      callback(invalidErr);
+      return null;
+    }
+    throw invalidErr;
+  }
+  var date = parsedDate.toISOString();
   var reminderId = "billy-reminder-" + Math.random();
-  
+
   var pin = {
     "id": reminderId,
     "time": date,
@@ -76,25 +93,37 @@ function addReminder(text, time) {
     }]
   };
 
-  // Insert into timeline first - if this fails it will throw
-  timeline.insertUserPin(pin);
+  function persistLocal() {
+    var reminders = loadReminders();
+    reminders.push({
+      id: reminderId,
+      time: date,
+      what: text
+    });
+    saveReminders(reminders);
+  }
 
-  // Store reminder locally
-  var reminders = loadReminders();
-  reminders.push({
-    id: reminderId,
-    time: date,
-    what: text
-  });
-  saveReminders(reminders);
-  
+  if (callback) {
+    timeline.insertUserPin(pin, function(err) {
+      if (err) {
+        callback(err);
+        return;
+      }
+      persistLocal();
+      callback(null, reminderId);
+    });
+    return reminderId;
+  }
+
+  timeline.insertUserPin(pin);
+  persistLocal();
   return reminderId;
 }
 
-function deleteReminder(id) {
+function deleteReminder(id, callback) {
   // Clean up expired reminders first
   cleanupExpiredReminders();
-  
+
   var reminders = loadReminders();
   var reminderIndex = -1;
   for (var i = 0; i < reminders.length; i++) {
@@ -103,15 +132,39 @@ function deleteReminder(id) {
       break;
     }
   }
-  
+
   if (reminderIndex === -1) {
+    if (callback) {
+      callback(null, false);
+    }
     return false;
   }
-  
-  // Remove from timeline first - if this fails it will throw
-  timeline.deleteUserPin(id);
 
-  // Remove from local storage
+  function removeLocal() {
+    var latest = loadReminders();
+    for (var j = 0; j < latest.length; j++) {
+      if (latest[j].id === id) {
+        latest.splice(j, 1);
+        saveReminders(latest);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (callback) {
+    timeline.deleteUserPin(id, function(err) {
+      if (err) {
+        callback(err, false);
+        return;
+      }
+      removeLocal();
+      callback(null, true);
+    });
+    return true;
+  }
+
+  timeline.deleteUserPin(id);
   reminders.splice(reminderIndex, 1);
   saveReminders(reminders);
   return true;

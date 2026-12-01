@@ -2,6 +2,7 @@
 // Mocks PKJS globals (localStorage + XMLHttpRequest) and a local HTTP server,
 // then exercises: system prompt, user input, tool call, tool result, final answer.
 'use strict';
+const assert = require('assert');
 const http = require('http');
 
 const settings = {
@@ -10,13 +11,15 @@ const settings = {
     OPENAI_BASE_URL: '', // filled after server starts
     OPENAI_MODEL: 'deepseek-chat',
 };
+const store = {'clay-settings': JSON.stringify(settings)};
 global.localStorage = {
-    getItem: k => (k === 'clay-settings' ? JSON.stringify(settings) : null),
-    setItem: () => {},
+    getItem: k => (k === 'clay-settings' ? JSON.stringify(settings) : (k in store ? store[k] : null)),
+    setItem: (k, v) => { store[k] = String(v); },
 };
 global.XMLHttpRequest = require('./xhr_shim');
 
 const provider = require('../app/src/pkjs/agent/providers/openai_compat');
+const usage = require('../app/src/pkjs/agent/usage');
 
 const requests = [];
 const server = http.createServer((req, res) => {
@@ -58,9 +61,10 @@ server.listen(0, '127.0.0.1', () => {
         {systemInstruction: 'You are Mica.', tools, enableSearchGrounding: false},
         (err, r1) => {
             if (err) { console.error('FAIL turn1:', err.message); process.exit(1); }
-            console.assert(r1.functionCalls.length === 1, 'expected 1 tool call');
-            console.assert(r1.functionCalls[0].name === 'get_weather', 'tool name');
-            console.assert(r1.functionCalls[0].arguments.location === 'Suzhou', 'tool args');
+            assert.strictEqual(r1.functionCalls.length, 1, 'expected 1 tool call');
+            assert.strictEqual(r1.functionCalls[0].name, 'get_weather', 'tool name');
+            assert.strictEqual(r1.functionCalls[0].arguments.location, 'Suzhou', 'tool args');
+            usage.recordModelResponse(r1);
             console.log('turn1 OK: tool call parsed ->', r1.functionCalls[0]);
 
             // Build next-turn history exactly like companionless.js does.
@@ -71,15 +75,19 @@ server.listen(0, '127.0.0.1', () => {
 
             provider.generate(history, {systemInstruction: 'You are Mica.', tools}, (err2, r2) => {
                 if (err2) { console.error('FAIL turn2:', err2.message); process.exit(1); }
-                console.assert(r2.text.includes('18'), 'final text');
+                assert(r2.text.includes('18'), 'final text');
+                usage.recordModelResponse(r2);
+                const summary = usage.getSummary(10);
+                assert.strictEqual(summary.inputTokens, 31, 'OpenAI prompt_tokens recorded');
+                assert.strictEqual(summary.outputTokens, 14, 'OpenAI completion_tokens recorded');
                 const second = requests[1].body;
                 const toolMsg = second.messages.find(m => m.role === 'tool');
-                console.assert(toolMsg && toolMsg.tool_call_id === 'call_1', 'tool result message');
-                console.assert(second.messages[0].role === 'system', 'system first');
-                console.assert(second.tools.length === 1, 'tools forwarded');
-                console.assert(requests[0].url === '/v1/chat/completions', 'url');
-                console.assert(requests[0].auth === 'Bearer test-key', 'auth header');
-                console.assert(second.model === 'deepseek-chat', 'model');
+                assert(toolMsg && toolMsg.tool_call_id === 'call_1', 'tool result message');
+                assert.strictEqual(second.messages[0].role, 'system', 'system first');
+                assert.strictEqual(second.tools.length, 1, 'tools forwarded');
+                assert.strictEqual(requests[0].url, '/v1/chat/completions', 'url');
+                assert.strictEqual(requests[0].auth, 'Bearer test-key', 'auth header');
+                assert.strictEqual(second.model, 'deepseek-chat', 'model');
                 console.log('turn2 OK:', r2.text);
                 console.log('messages shape:', JSON.stringify(second.messages.map(m => ({role: m.role}))));
                 console.log('\nALL PROVIDER TESTS PASSED');

@@ -29,7 +29,7 @@ typedef struct {
 #define CLARIFICATION_MAX_QUESTION_HEIGHT 10000
 #define CLARIFICATION_LINE_COLOUR COLOR_FALLBACK(GColorLightGray, GColorBlack)
 #define CLARIFICATION_SELECTION_COLOUR COLOR_FALLBACK(GColorYellow, GColorBlack)
-#if defined(PBL_PLATFORM_EMERY)
+#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
 #define CLARIFICATION_OPTION_DISPLAY_CHARS 28
 #elif defined(PBL_PLATFORM_BASALT)
 #define CLARIFICATION_OPTION_DISPLAY_CHARS 20
@@ -135,7 +135,7 @@ static void prv_layer_update(Layer *layer, GContext *ctx) {
       NULL);
 
   for (int i = 0; i < widget->option_count; ++i) {
-    char display_option[CLARIFICATION_OPTION_DISPLAY_CHARS + 4];
+    char display_option[CLARIFICATION_OPTION_DISPLAY_CHARS * 3 + 4];
     prv_option_display_text(widget->options[i], display_option, sizeof(display_option));
     int16_t row_top_line_y = options_top_line_y + (row_height * i);
     GRect row = GRect(options_left, row_top_line_y + 1, options_width, row_height - 1);
@@ -196,14 +196,39 @@ static void prv_option_display_text(const char *option, char *buffer, size_t buf
     visible_len--;
   }
 
-  size_t max_chars = CLARIFICATION_OPTION_DISPLAY_CHARS;
-  bool truncated = visible_len > max_chars;
-  if (truncated && max_chars > 3) {
-    max_chars -= 3;
+  // Count UTF-8 codepoints (display columns: CJK counts as ~2 narrow chars)
+  // and slice only on valid UTF-8 codepoint boundaries.
+  size_t max_cols = CLARIFICATION_OPTION_DISPLAY_CHARS;
+  size_t total_cols = 0;
+  size_t pos = 0;
+  while (pos < visible_len) {
+    unsigned char ch = (unsigned char)option[pos];
+    size_t step = (ch >= 0xF0) ? 4 : (ch >= 0xE0) ? 3 : (ch >= 0xC0) ? 2 : 1;
+    if (pos + step > visible_len) {
+      step = visible_len - pos;
+    }
+    total_cols += (step >= 3) ? 2 : 1;
+    pos += step;
   }
-  size_t copy_len = visible_len < max_chars ? visible_len : max_chars;
-  if (copy_len >= buffer_size) {
-    copy_len = buffer_size - 1;
+
+  bool truncated = total_cols > max_cols;
+  size_t target_cols = truncated && max_cols > 3 ? (max_cols - 3) : max_cols;
+  size_t max_bytes = buffer_size - 1;
+  if (truncated && max_bytes > 3) {
+    max_bytes -= 3;
+  }
+
+  size_t copy_len = 0;
+  size_t cols = 0;
+  while (copy_len < visible_len) {
+    unsigned char ch = (unsigned char)option[copy_len];
+    size_t step = (ch >= 0xF0) ? 4 : (ch >= 0xE0) ? 3 : (ch >= 0xC0) ? 2 : 1;
+    size_t col_w = (step >= 3) ? 2 : 1;
+    if (copy_len + step > visible_len || copy_len + step > max_bytes || cols + col_w > target_cols) {
+      break;
+    }
+    copy_len += step;
+    cols += col_w;
   }
   memcpy(buffer, option, copy_len);
   buffer[copy_len] = 0;

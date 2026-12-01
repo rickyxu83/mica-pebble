@@ -72,6 +72,9 @@ static void prv_send_reply(void *context) {
   time_t today_start = time_start_of_today();
   time_t sleep_start = today_start - 12 * 3600;
   time_t sleep_end = today_start + 12 * 3600;
+  if (sleep_end > now) {
+    sleep_end = now;
+  }
 
   int32_t steps = prv_sum_or_unavailable(HealthMetricStepCount, today_start, now);
   int32_t active_seconds = prv_sum_or_unavailable(HealthMetricActiveSeconds, today_start, now);
@@ -92,17 +95,24 @@ static void prv_send_reply(void *context) {
     resting_hr = min_hr > 0 ? (int32_t)min_hr : UNAVAILABLE;
   }
 
-  HealthValue current_hr = health_service_peek_current_value(HealthMetricHeartRateBPM);
+  int32_t current_hr = UNAVAILABLE;
+  if (prv_metric_available(HealthMetricHeartRateBPM, now, now)) {
+    HealthValue hr = health_service_peek_current_value(HealthMetricHeartRateBPM);
+    if (hr > 0) {
+      current_hr = (int32_t)hr;
+    }
+  }
 
   WorkoutScan scan = {
     .now = now,
-    .count = 0,
+    .count = UNAVAILABLE,
     .last_ago_minutes = UNAVAILABLE,
     .last_duration_minutes = UNAVAILABLE,
   };
   HealthActivityMask workout_mask = HealthActivityRun | HealthActivityOpenWorkout;
   if (health_service_any_activity_accessible(workout_mask, now - 7 * 86400, now) &
       HealthServiceAccessibilityMaskAvailable) {
+    scan.count = 0;
     health_service_activities_iterate(workout_mask, now - 7 * 86400, now,
         HealthIterationDirectionPast, prv_workout_callback, &scan);
   }
@@ -126,8 +136,7 @@ static void prv_send_reply(void *context) {
   dict_write_int32(iter, MESSAGE_KEY_HEALTH_SLEEP_RESTFUL_MINUTES,
       restful_seconds == UNAVAILABLE ? UNAVAILABLE : restful_seconds / 60);
   dict_write_int32(iter, MESSAGE_KEY_HEALTH_RESTING_HR, resting_hr);
-  dict_write_int32(iter, MESSAGE_KEY_HEALTH_CURRENT_HR,
-      current_hr > 0 ? (int32_t)current_hr : UNAVAILABLE);
+  dict_write_int32(iter, MESSAGE_KEY_HEALTH_CURRENT_HR, current_hr);
   dict_write_int32(iter, MESSAGE_KEY_HEALTH_ACTIVE_MINUTES_TODAY,
       active_seconds == UNAVAILABLE ? UNAVAILABLE : active_seconds / 60);
   dict_write_int32(iter, MESSAGE_KEY_HEALTH_DISTANCE_TODAY, distance);

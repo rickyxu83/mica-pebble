@@ -68,6 +68,7 @@ static void prv_window_load(Window* window) {
   VersionInfo version = version_get_current();
   snprintf(data->about_text, res_size + 7, about_text, version.major, version.minor);
   data->about_text[res_size+6] = '\0';
+  free(about_text);
 
   window_set_background_color(window, BRANDED_BACKGROUND_COLOUR);
 
@@ -109,6 +110,7 @@ static void prv_window_appear(Window* window) {
 }
 
 static void prv_window_unload(Window* window) {
+  mica_transition_cancel_for_window(window);
   AboutWindowData *data = window_get_user_data(window);
   free(data->about_text);
   formatted_text_layer_destroy(data->text_layer);

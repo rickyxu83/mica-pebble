@@ -102,11 +102,20 @@ static void prv_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *inde
 
   GRect bounds = layer_get_bounds(cell_layer);
   GRect icon_bounds = gbitmap_get_bounds(item->icon);
+  bool highlighted = menu_cell_layer_is_highlighted(cell_layer);
+  int16_t icon_x = (bounds.size.w - icon_bounds.size.w) / 2;
+  if (highlighted) {
+    // Dark RGBA menu icons need a light pill behind them on the deep highlight.
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_rect(ctx, GRect(icon_x - 2, 2, icon_bounds.size.w + 4, icon_bounds.size.h + 4), 5, GCornersAll);
+  }
   graphics_context_set_compositing_mode(ctx, GCompOpSet);
   graphics_draw_bitmap_in_rect(ctx, item->icon,
-      GRect((bounds.size.w - icon_bounds.size.w) / 2, 4,
-            icon_bounds.size.w, icon_bounds.size.h));
-  graphics_context_set_text_color(ctx, GColorBlack);
+      GRect(icon_x, 4, icon_bounds.size.w, icon_bounds.size.h));
+  GColor fg = highlighted
+      ? gcolor_legible_over(SELECTION_HIGHLIGHT_COLOUR)
+      : GColorBlack;
+  graphics_context_set_text_color(ctx, fg);
   graphics_draw_text(ctx, item->title, fonts_get_config()->small_font,
       GRect(4, icon_bounds.size.h + 7, bounds.size.w - 8,
             bounds.size.h - icon_bounds.size.h - 9),
@@ -192,9 +201,12 @@ static void prv_window_appear(Window* window) {
   prv_header_apply_colors(data, mica_page_color(), GColorBlack);
   prv_header_update_time(data);
   menu_layer_set_normal_colors(data->menu_layer, mica_page_color(), GColorBlack);
+  menu_layer_set_highlight_colors(data->menu_layer, SELECTION_HIGHLIGHT_COLOUR,
+      gcolor_legible_over(SELECTION_HIGHLIGHT_COLOUR));
 }
 
 static void prv_window_unload(Window* window) {
+  mica_transition_cancel_for_window(window);
   RootMenuWindowData* data = window_get_user_data(window);
   if (data->tick_handle) {
     events_tick_timer_service_unsubscribe(data->tick_handle);
@@ -230,11 +242,11 @@ static void prv_push_ai_test(int index, void* context) {
   app_message_outbox_send();
 }
 static void prv_push_daily_brief(int index, void* context) {
-  // Synthetic prompt, deliberately not localised: the pkjs local intent
-  // layer matches the literal 今日简报 and runs the coach brief flow
+  // Synthetic prompt in the UI language: the pkjs local intent layer
+  // matches 今日简报 / "Daily brief" and runs the coach brief flow
   // (watch health snapshot -> AI session with the brief prompt), exactly
   // as if the user had dictated it.
-  session_window_push(0, "今日简报");
+  session_window_push(0, i18n_is_chinese() ? "今日简报" : "Daily brief");
 }
 static void prv_push_reminders_screen(int index, void* context) { reminders_menu_push(); }
 static void prv_push_about_screen(int index, void* context) { about_window_push(); }

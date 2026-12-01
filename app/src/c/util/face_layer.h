@@ -48,6 +48,7 @@ typedef Layer FaceLayer;
 FaceLayer *face_layer_create(GRect frame);
 void face_layer_destroy(FaceLayer *layer);
 Layer *face_layer_get_layer(FaceLayer *layer);
+void face_layer_set_color(FaceLayer *layer, GColor color);
 
 // Sets the current expression and marks the layer dirty. The two eyes
 // are controlled independently (a wink is Blink + Dot). look_x/look_y

@@ -33,11 +33,19 @@ if (features.FEATURE_MAP_WIDGET) {
 }
 
 exports.handleWidget = function(session, widgetString) {
-    var params = JSON.parse(widgetString);
+    var params;
+    try {
+        params = JSON.parse(widgetString);
+    } catch (e) {
+        console.log("Malformed widget payload ignored: " + (e && e.message ? e.message : e));
+        return;
+    }
+    if (!params || typeof params !== 'object') {
+        return;
+    }
     var name = params['type'];
-    console.log("got a widget: ", widgetString);
     if (name in widgetMap) {
-        widgetMap[name](session, params['content']);
+        widgetMap[name](session, params['content'] || {});
     } else {
         console.log("Unknown widget '" + name + "'.");
     }

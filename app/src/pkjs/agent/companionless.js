@@ -57,10 +57,13 @@ function runCompanionlessModel(session) {
 }
 
 function runModelLoop(session, threadId, history, iteration, progress, searchGrounding, tools) {
+    // On the final turn (iteration === 3), withhold tools so the model
+    // produces a final spoken/written answer instead of requesting another tool.
+    var offeredTools = iteration < 3 ? tools : undefined;
     providers.generate(history, {
         enableSearchGrounding: searchGrounding,
-        tools: tools,
-        systemInstruction: promptBuilder.buildSystemInstruction()
+        tools: offeredTools,
+        systemInstruction: promptBuilder.buildSystemInstruction(session.promptContext)
     }, function(err, response) {
         if (shouldStandDown(session)) {
             progress.done();
@@ -148,7 +151,8 @@ function executeFunctionCalls(session, history, calls, callback) {
             return;
         }
         var call = calls[index++];
-        var handledByUi = uiTools.execute(session, call, function(result) {
+        var handled = false;
+        function onResult(result) {
             if (result && result.stop_for_user) {
                 callback(true);
                 return;
@@ -163,54 +167,45 @@ function executeFunctionCalls(session, history, calls, callback) {
                 }]
             });
             next();
-        });
-        if (handledByUi) {
-            return;
         }
-        var handledByProfile = profileTools.execute(session, call, function(result) {
-            history.push({
-                type: 'function_result',
-                name: call.name,
-                call_id: call.id,
-                result: [{
-                    type: 'text',
-                    text: JSON.stringify(result)
-                }]
-            });
-            next();
-        });
-        if (handledByProfile) {
-            return;
+        try {
+            handled = uiTools.execute(session, call, onResult);
+            if (!handled) {
+                handled = profileTools.execute(session, call, onResult);
+            }
+            if (!handled) {
+                watchTools.execute(session, call, onResult);
+            }
+        } catch (e) {
+            onResult({error: e && e.message ? e.message : String(e)});
         }
-        watchTools.execute(session, call, function(result) {
-            history.push({
-                type: 'function_result',
-                name: call.name,
-                call_id: call.id,
-                result: [{
-                    type: 'text',
-                    text: JSON.stringify(result)
-                }]
-            });
-            next();
-        });
     }
     next();
 }
 
 function streamText(session, text) {
     text = formatting.forWatch(text).replace(/\u202f/g, '\u00a0');
-    var chunk = '';
-    for (var i = 0; i < text.length; i++) {
-        var next = text[i];
-        if (chunk.length > 0 && (chunk + next).length > 80) {
-            session.handleMessage({data: 'c' + chunk});
-            chunk = '';
+    // Send plain chat directly via session.enqueue({CHAT}) rather than
+    // session.handleMessage('c...') so untrusted LLM output can never inject
+    // <<!!WIDGET:...!!>> control tags.
+    var i = 0;
+    while (i < text.length) {
+        var end = Math.min(i + 80, text.length);
+        // Never split a UTF-16 surrogate pair across chunks.
+        if (end < text.length) {
+            var code = text.charCodeAt(end - 1);
+            if (code >= 0xD800 && code <= 0xDBFF) {
+                end--;
+            }
         }
-        chunk += next;
-    }
-    if (chunk.length > 0) {
-        session.handleMessage({data: 'c' + chunk});
+        if (end <= i) {
+            end = Math.min(i + 2, text.length);
+        }
+        var chunk = text.substring(i, end);
+        if (chunk.length > 0) {
+            session.enqueue({CHAT: chunk});
+        }
+        i = end;
     }
 }
 

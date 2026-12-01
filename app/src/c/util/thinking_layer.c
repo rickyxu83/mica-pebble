@@ -19,24 +19,18 @@
 
 #include <pebble.h>
 
-#include "face_layer.h"
 #include "memory/sdk.h"
 
-// The thinking indicator is the Mica face in miniature: small eyes whose
-// gaze wanders on a sine while the mouth runs a voice-wave animation.
-// One looping animation drives both, phase-shifted so the motion feels
-// organic rather than mechanical. The face lives in a child FaceLayer
-// whose frame is scaled by the reveal animation, preserving the
-// grow-in / shrink-out behaviour.
-#define WAVE_CYCLE_MS 1600
-#define REVEAL_IN_MS 200
-#define REVEAL_OUT_MS 150
+// Retro Radio LCD [RX] scanning indicator while Mica is thinking / receiving.
+#define WAVE_CYCLE_MS 1200
+#define REVEAL_IN_MS 160
+#define REVEAL_OUT_MS 120
 
 static void prv_animation_update(Animation* animation, const AnimationProgress progress);
 static void prv_reveal_update(Animation* animation, const AnimationProgress progress);
 static void prv_reveal_stopped(Animation* animation, bool finished, void* context);
-static void prv_apply_reveal(ThinkingLayer *layer);
 static void prv_destroy_now(ThinkingLayer *layer);
+static void prv_update_proc(Layer *layer, GContext *ctx);
 
 static AnimationImplementation s_animation_implementation;
 static AnimationImplementation s_reveal_implementation;
@@ -48,10 +42,69 @@ typedef struct {
   AnimationProgress reveal;
   AnimationProgress reveal_from;
   AnimationProgress reveal_to;
-  FaceLayer *face;
   GRect frame;
   bool dismissing;
 } ThinkingLayerData;
+
+static void prv_update_proc(Layer *layer, GContext *ctx) {
+  ThinkingLayerData *data = layer_get_data(layer);
+  if (!data || data->reveal == 0) {
+    return;
+  }
+  const GRect bounds = layer_get_bounds(layer);
+  const int16_t box_w = (int16_t)((int32_t)(bounds.size.w - 4) *
+      (int32_t)data->reveal / (int32_t)ANIMATION_NORMALIZED_MAX);
+  const int16_t box_h = bounds.size.h - 4;
+  if (box_w < 36 || box_h < 18) {
+    return;
+  }
+  const int16_t x0 = (bounds.size.w - box_w) / 2;
+  const int16_t y0 = 2;
+  const GRect pill = GRect(x0, y0, box_w, box_h);
+
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, pill, 5, GCornersAll);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_round_rect(ctx, pill, 5);
+
+  if (box_w < 72) {
+    return;
+  }
+  // Left solid [RX] badge
+  const GRect rx_badge = GRect(x0 + 6, y0 + (box_h - 16) / 2, 28, 16);
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, rx_badge, 3, GCornersAll);
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, "RX", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+      GRect(rx_badge.origin.x, rx_badge.origin.y - 1, rx_badge.size.w, 16),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  // 8 uniform-height scanner blocks sweeping left <-> right
+  const int segs = 8;
+  const int16_t seg_w = 10;
+  const int16_t seg_gap = 4;
+  const int16_t seg_h = 10;
+  const int16_t sx0 = x0 + 42;
+  const int16_t sy0 = y0 + (box_h - seg_h) / 2;
+  const int phase = (int)(((uint64_t)data->progress * 12) / ANIMATION_NORMALIZED_MAX);
+  const int head = (phase <= 6) ? phase : (12 - phase);
+  for (int i = 0; i < segs; ++i) {
+    int16_t sx = sx0 + i * (seg_w + seg_gap);
+    if (sx + seg_w > x0 + box_w - 6) {
+      break;
+    }
+    GRect sr = GRect(sx, sy0, seg_w, seg_h);
+    if (i == head || i == head + 1) {
+      graphics_context_set_fill_color(ctx, GColorBlack);
+      graphics_fill_rect(ctx, sr, 0, GCornerNone);
+    } else {
+      graphics_context_set_stroke_color(ctx, GColorBlack);
+      graphics_context_set_stroke_width(ctx, 1);
+      graphics_draw_rect(ctx, sr);
+    }
+  }
+}
 
 ThinkingLayer* thinking_layer_create(GRect rect) {
   if (s_animation_implementation.update == NULL) {
@@ -71,34 +124,33 @@ ThinkingLayer* thinking_layer_create(GRect rect) {
   data->reveal_to = ANIMATION_NORMALIZED_MAX;
   data->frame = rect;
   data->dismissing = false;
-  // The face starts at zero size in the centre; the reveal animation
-  // grows it to the full frame (see prv_apply_reveal).
-  data->face = face_layer_create(GRect(rect.size.w / 2, rect.size.h / 2, 0, 0));
-  face_layer_set_expression(data->face, FaceEyeSmall, FaceEyeSmall,
-      FaceMouthWave, 0, 0, 0, FacePropNone);
-  layer_add_child(layer, face_layer_get_layer(data->face));
+  layer_set_update_proc(layer, prv_update_proc);
+
   data->animation = animation_create();
   animation_set_curve(data->animation, AnimationCurveLinear);
   animation_set_duration(data->animation, WAVE_CYCLE_MS);
   animation_set_play_count(data->animation, ANIMATION_PLAY_COUNT_INFINITE);
   animation_set_handlers(data->animation, (AnimationHandlers){
-                                              .started = NULL,
-                                              .stopped = NULL,
-}, layer);
+      .started = NULL,
+      .stopped = NULL,
+  }, layer);
   animation_set_implementation(data->animation, &s_animation_implementation);
   animation_schedule(data->animation);
 
-  // Grow in instead of popping into existence.
   data->reveal_animation = animation_create();
   animation_set_curve(data->reveal_animation, AnimationCurveEaseOut);
   animation_set_duration(data->reveal_animation, REVEAL_IN_MS);
   animation_set_handlers(data->reveal_animation, (AnimationHandlers){
-                                              .started = NULL,
-                                              .stopped = prv_reveal_stopped,
-}, layer);
+      .started = NULL,
+      .stopped = prv_reveal_stopped,
+  }, layer);
   animation_set_implementation(data->reveal_animation, &s_reveal_implementation);
   animation_schedule(data->reveal_animation);
   return layer;
+}
+
+static void prv_deferred_anim_destroy(void *ctx) {
+  animation_destroy((Animation *)ctx);
 }
 
 static void prv_destroy_now(ThinkingLayer *layer) {
@@ -106,17 +158,15 @@ static void prv_destroy_now(ThinkingLayer *layer) {
   Animation *reveal = data->reveal_animation;
   data->reveal_animation = NULL;
   if (reveal) {
+    animation_unschedule(reveal);
     animation_destroy(reveal);
   }
   if (data->animation) {
+    animation_unschedule(data->animation);
     animation_destroy(data->animation);
     data->animation = NULL;
   }
-  // layer_destroy does not destroy children, so the face goes first.
-  if (data->face) {
-    face_layer_destroy(data->face);
-    data->face = NULL;
-  }
+  layer_remove_from_parent(layer);
   layer_destroy(layer);
 }
 
@@ -133,10 +183,6 @@ void thinking_layer_dismiss(ThinkingLayer *layer) {
   if (data->dismissing) {
     return;
   }
-  // The caller has already detached the layer (the session flow removes
-  // it, then dismisses it): shrink out over REVEAL_OUT_MS, then destroy.
-  // The layer is self-contained, so finishing the teardown a beat later
-  // is safe.
   if (data->reveal_animation) {
     Animation *old = data->reveal_animation;
     data->reveal_animation = NULL;
@@ -153,44 +199,18 @@ void thinking_layer_dismiss(ThinkingLayer *layer) {
   animation_set_curve(data->reveal_animation, AnimationCurveEaseIn);
   animation_set_duration(data->reveal_animation, REVEAL_OUT_MS);
   animation_set_handlers(data->reveal_animation, (AnimationHandlers){
-                                              .started = NULL,
-                                              .stopped = prv_reveal_stopped,
-}, layer);
+      .started = NULL,
+      .stopped = prv_reveal_stopped,
+  }, layer);
   animation_set_implementation(data->reveal_animation, &s_reveal_implementation);
   animation_schedule(data->reveal_animation);
-}
-
-// Scales the child face's frame by the current reveal fraction,
-// centred in the layer's frame.
-static void prv_apply_reveal(ThinkingLayer *layer) {
-  ThinkingLayerData* data = layer_get_data(layer);
-  if (!data->face) {
-    return;
-  }
-  int16_t face_w = (int16_t)((int32_t)data->frame.size.w *
-      (int32_t)data->reveal / (int32_t)ANIMATION_NORMALIZED_MAX);
-  int16_t face_h = (int16_t)((int32_t)data->frame.size.h *
-      (int32_t)data->reveal / (int32_t)ANIMATION_NORMALIZED_MAX);
-  layer_set_frame(face_layer_get_layer(data->face),
-      GRect(data->frame.size.w / 2 - face_w / 2,
-          data->frame.size.h / 2 - face_h / 2, face_w, face_h));
 }
 
 static void prv_animation_update(Animation* animation, const AnimationProgress progress) {
   ThinkingLayer* layer = animation_get_context(animation);
   ThinkingLayerData* data = layer_get_data(layer);
   data->progress = progress;
-  if (!data->face) {
-    return;
-  }
-  const uint32_t angle = (uint32_t)((uint64_t)progress * TRIG_MAX_ANGLE /
-      ANIMATION_NORMALIZED_MAX);
-  const int16_t look_x = (int16_t)(3 * sin_lookup(angle) / TRIG_MAX_RATIO);
-  const int16_t look_y = (int16_t)(2 *
-      sin_lookup((angle * 2) % TRIG_MAX_ANGLE) / TRIG_MAX_RATIO);
-  const uint32_t wave_phase = (angle * 2) % TRIG_MAX_ANGLE;
-  face_layer_set_expression(data->face, FaceEyeSmall, FaceEyeSmall,
-      FaceMouthWave, look_x, look_y, wave_phase, FacePropNone);
+  layer_mark_dirty(layer);
 }
 
 static void prv_reveal_update(Animation* animation, const AnimationProgress progress) {
@@ -199,20 +219,20 @@ static void prv_reveal_update(Animation* animation, const AnimationProgress prog
   data->reveal = data->reveal_from +
       (AnimationProgress)(((int32_t)data->reveal_to - (int32_t)data->reveal_from) *
           (int32_t)progress / (int32_t)ANIMATION_NORMALIZED_MAX);
-  prv_apply_reveal(layer);
+  layer_mark_dirty(layer);
 }
 
 static void prv_reveal_stopped(Animation* animation, bool finished, void* context) {
+  (void)finished;
   ThinkingLayer* layer = context;
   ThinkingLayerData* data = layer_get_data(layer);
   if (data->reveal_animation != animation) {
-    // Teardown already owns this layer (see prv_destroy_now).
     return;
   }
   data->reveal_animation = NULL;
   data->reveal = data->reveal_to;
-  prv_apply_reveal(layer);
-  animation_destroy(animation);
+  layer_mark_dirty(layer);
+  app_timer_register(1, prv_deferred_anim_destroy, animation);
   if (data->dismissing) {
     prv_destroy_now(layer);
   }

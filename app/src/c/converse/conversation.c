@@ -33,7 +33,7 @@ struct ConversationEntry {
 };
 
 struct Conversation {
-  ConversationEntry* entries;
+  ConversationEntry** entries;
   int deleted_entries;
   int nulled_entries;
   int entry_count;
@@ -51,14 +51,18 @@ Conversation* conversation_create() {
   conversation->nulled_entries = 0;
   conversation->entry_count = 0;
   conversation->entry_allocated = 30;
-  conversation->entries = bmalloc(sizeof(ConversationEntry) * conversation->entry_allocated);
+  conversation->entries = bmalloc(sizeof(ConversationEntry*) * conversation->entry_allocated);
   conversation->thread_id[0] = 0;
   return conversation;
 }
 
 void conversation_destroy(Conversation* conversation) {
-  for (int i = conversation->deleted_entries; i < conversation->entry_count; ++i) {
-    prv_destroy_entry(&conversation->entries[i]);
+  for (int i = 0; i < conversation->entry_count; ++i) {
+    if (conversation->entries[i]) {
+      prv_destroy_entry(conversation->entries[i]);
+      free(conversation->entries[i]);
+      conversation->entries[i] = NULL;
+    }
   }
   free(conversation->entries);
   free(conversation);
@@ -154,13 +158,17 @@ void prv_destroy_entry(ConversationEntry *entry) {
 
 static ConversationEntry* prv_create_entry(Conversation* conversation) {
   if (conversation->entry_count >= conversation->entry_allocated) {
-    ConversationEntry *new_entries = bmalloc(sizeof(ConversationEntry) * (conversation->entry_allocated + 1));
-    memcpy(new_entries, conversation->entries, sizeof(ConversationEntry) * conversation->entry_allocated);
-    ++conversation->entry_allocated;
+    int new_allocated = conversation->entry_allocated + 10;
+    ConversationEntry **new_entries = bmalloc(sizeof(ConversationEntry*) * new_allocated);
+    memcpy(new_entries, conversation->entries, sizeof(ConversationEntry*) * conversation->entry_allocated);
+    free(conversation->entries);
+    conversation->entry_allocated = new_allocated;
     conversation->entries = new_entries;
   }
-  memset(&conversation->entries[conversation->entry_count], 0, sizeof(ConversationEntry));
-  return &conversation->entries[conversation->entry_count++];
+  ConversationEntry *entry = bmalloc(sizeof(ConversationEntry));
+  memset(entry, 0, sizeof(ConversationEntry));
+  conversation->entries[conversation->entry_count++] = entry;
+  return entry;
 }
 
 void conversation_add_prompt(Conversation* conversation, const char* prompt_text) {
@@ -213,7 +221,7 @@ static void prv_append_to_response(ConversationResponse *response, const char* f
 
 static ConversationResponse* prv_find_last_open_response(Conversation* conversation) {
   for (int i = conversation->entry_count - 1; i >= conversation->deleted_entries; --i) {
-    ConversationEntry* entry = &conversation->entries[i];
+    ConversationEntry* entry = conversation->entries[i];
     if (entry->type != EntryTypeResponse) {
       continue;
     }
@@ -280,13 +288,22 @@ void conversation_add_widget(Conversation* conversation, ConversationWidget* wid
 }
 
 void conversation_delete_first_entry(Conversation* conversation) {
-  ConversationEntry* entry = &conversation->entries[conversation->deleted_entries];
-  while (entry->type == EntryTypeDeleted && conversation->deleted_entries < conversation->entry_count) {
+  while (conversation->deleted_entries < conversation->entry_count &&
+         conversation->entries[conversation->deleted_entries]->type == EntryTypeDeleted) {
+    free(conversation->entries[conversation->deleted_entries]);
+    conversation->entries[conversation->deleted_entries] = NULL;
     conversation->deleted_entries++;
-    conversation->nulled_entries--;
-    entry = &conversation->entries[conversation->deleted_entries];
+    if (conversation->nulled_entries > 0) {
+      conversation->nulled_entries--;
+    }
   }
+  if (conversation->deleted_entries >= conversation->entry_count) {
+    return;
+  }
+  ConversationEntry* entry = conversation->entries[conversation->deleted_entries];
   prv_destroy_entry(entry);
+  free(entry);
+  conversation->entries[conversation->deleted_entries] = NULL;
   conversation->deleted_entries++;
 }
 
@@ -294,34 +311,35 @@ void conversation_delete_first_entry(Conversation* conversation) {
 void conversation_delete_last_thought(Conversation* conversation) {
   BOBBY_LOG(APP_LOG_LEVEL_DEBUG, "Deleting last thought");
   for (int i = conversation->entry_count - 2; i >= conversation->deleted_entries; --i) {
-    ConversationEntry* entry = &conversation->entries[i];
+    ConversationEntry* entry = conversation->entries[i];
     if (entry->type == EntryTypeThought) {
       BOBBY_LOG(APP_LOG_LEVEL_DEBUG, "Deleting thought %d", i);
       prv_destroy_entry(entry);
+      conversation->nulled_entries++;
       return;
     }
   }
 }
 
 ConversationEntry* conversation_entry_at_index(Conversation* conversation, int index) {
-  if (index >= conversation->entry_count) {
+  if (index < 0 || index >= conversation->entry_count) {
     BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Caller asked for entry %d, but only %d exist.", index, conversation->entry_count);
     return NULL;
   }
-  return &conversation->entries[index];
+  return conversation->entries[index];
 }
 
 ConversationEntry* conversation_peek(Conversation* conversation) {
-  if (conversation->entry_count == conversation->deleted_entries) {
+  if (!conversation || conversation->entry_count <= conversation->deleted_entries) {
     BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Tried to peek at conversation, but no entries yet.");
     return NULL;
   }
-  return &conversation->entries[conversation->entry_count-1];
+  return conversation->entries[conversation->entry_count-1];
 }
 
 ConversationEntry* conversation_get_last_of_type(Conversation* conversation, EntryType type) {
   for (int i = conversation->entry_count - 1; i >= conversation->deleted_entries; --i) {
-    ConversationEntry* entry = &conversation->entries[i];
+    ConversationEntry* entry = conversation->entries[i];
     if (entry->type == type) {
       return entry;
     }
@@ -331,7 +349,7 @@ ConversationEntry* conversation_get_last_of_type(Conversation* conversation, Ent
 
 ConversationEntry* conversation_get_last_unanswered_clarification(Conversation* conversation) {
   for (int i = conversation->entry_count - 1; i >= conversation->deleted_entries; --i) {
-    ConversationEntry* entry = &conversation->entries[i];
+    ConversationEntry* entry = conversation->entries[i];
     if (entry->type != EntryTypeWidget) {
       continue;
     }
@@ -412,12 +430,16 @@ ConversationWidget* conversation_entry_get_widget(ConversationEntry* widget) {
 }
 
 EntryType conversation_entry_get_type(ConversationEntry* entry) {
+  if (!entry) {
+    return EntryTypeDeleted;
+  }
   return entry->type;
 }
 
 void conversation_set_thread_id(Conversation* conversation, const char* thread_id) {
   BOBBY_LOG(APP_LOG_LEVEL_INFO, "Thread ID updated: %s", thread_id);
-  strncpy(conversation->thread_id, thread_id, 37);
+  strncpy(conversation->thread_id, thread_id, sizeof(conversation->thread_id) - 1);
+  conversation->thread_id[sizeof(conversation->thread_id) - 1] = '\0';
 }
 
 const char* conversation_get_thread_id(Conversation* conversation) {
@@ -479,7 +501,7 @@ bool conversation_assistant_just_started(Conversation* conversation) {
     return true;
   }
   for (int i = conversation->entry_count - 2; i >= conversation->deleted_entries; --i) {
-    ConversationEntry *previous = &conversation->entries[i];
+    ConversationEntry *previous = conversation->entries[i];
     if (previous->type == EntryTypeDeleted || previous->type == EntryTypeThought) {
       continue;
     }

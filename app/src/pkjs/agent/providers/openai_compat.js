@@ -22,8 +22,15 @@
 
 var config = require('../../config');
 
+function isChinese() {
+    return String(config.getSetting('UI_LANGUAGE', '1')) !== '0';
+}
+
 var REQUEST_TIMEOUT_MS = 60000;
-var MAX_TOOL_ROUNDS_NOTE = 3;
+
+function isReasoningModel(model) {
+    return /^(o1|o3|o4|gpt-5)/i.test(String(model || ''));
+}
 
 function endpointBase() {
     var base = String(config.getOpenaiBaseUrl() || '').trim();
@@ -186,12 +193,12 @@ function parseError(status, responseText, model) {
     }
     message = String(message || 'unknown error');
     if (status === 404) {
-        message += '。接口地址或模型名不对：Base URL 需以 /v1 结尾，模型名需为该服务商提供的名称。';
+        message += isChinese() ? '。接口地址或模型名不对：Base URL 需以 /v1 结尾，模型名需为该服务商提供的名称。' : '. The endpoint or model name looks wrong: the Base URL must end with /v1, and the model name must be one the provider offers.';
     }
     if (message.length > 220) {
         message = message.substring(0, 217) + '...';
     }
-    var err = new Error(model + ' 请求失败 (' + status + '): ' + message);
+    var err = new Error(model + (isChinese() ? ' 请求失败 (' : ' request failed (') + status + '): ' + message);
     err.status = status;
     return err;
 }
@@ -206,21 +213,17 @@ exports.generate = function(input, options, callback) {
     var model = config.getOpenaiModel();
     var body = {
         model: model,
-        messages: buildMessages(input, options.systemInstruction),
-        max_tokens: 2048,
-        temperature: 0.7
+        messages: buildMessages(input, options.systemInstruction)
     };
+    if (isReasoningModel(model)) {
+        body.max_completion_tokens = 2048;
+    } else {
+        body.max_tokens = 2048;
+    }
     var tools = buildTools(options.tools);
     if (tools) {
         body.tools = tools;
         body.tool_choice = 'auto';
-    }
-    if (options.enableSearchGrounding) {
-        // Native web_search is an OpenAI Responses-API feature; most compatible
-        // endpoints do not support it. If the user configured a search-capable
-        // deployment they can expose it as a tool instead.
-        body.wrist_search_requested = undefined;
-        delete body.wrist_search_requested;
     }
 
     var finished = false;
@@ -232,29 +235,39 @@ exports.generate = function(input, options, callback) {
         finished = true;
         callback(err, value);
     }
-    req.open('POST', endpointBase() + '/chat/completions', true);
-    req.timeout = REQUEST_TIMEOUT_MS;
-    req.setRequestHeader('Content-Type', 'application/json');
-    req.setRequestHeader('Authorization', 'Bearer ' + apiKey);
-    req.onload = function() {
-        if (req.readyState !== 4) {
-            return;
-        }
-        if (req.status < 200 || req.status >= 300) {
-            finish(parseError(req.status, req.responseText, model));
-            return;
-        }
-        try {
-            finish(null, parseResponse(JSON.parse(req.responseText)));
-        } catch (e) {
-            finish(e);
-        }
-    };
-    req.onerror = function() {
-        finish(new Error('Could not reach ' + endpointBase() + '. Check the endpoint URL and network.'));
-    };
-    req.ontimeout = function() {
-        finish(new Error(model + ' timed out. Try a smaller/faster model.'));
-    };
-    req.send(JSON.stringify(body));
+    var base = endpointBase();
+    var url = base + '/chat/completions';
+    if (!/^https?:\/\//i.test(url)) {
+        finish(new Error('Invalid endpoint URL: ' + base));
+        return;
+    }
+    try {
+        req.open('POST', url, true);
+        req.timeout = REQUEST_TIMEOUT_MS;
+        req.setRequestHeader('Content-Type', 'application/json');
+        req.setRequestHeader('Authorization', 'Bearer ' + apiKey);
+        req.onload = function() {
+            if (req.readyState !== 4) {
+                return;
+            }
+            if (req.status < 200 || req.status >= 300) {
+                finish(parseError(req.status, req.responseText, model));
+                return;
+            }
+            try {
+                finish(null, parseResponse(JSON.parse(req.responseText)));
+            } catch (e) {
+                finish(e);
+            }
+        };
+        req.onerror = function() {
+            finish(new Error('Could not reach ' + base + '. Check the endpoint URL and network.'));
+        };
+        req.ontimeout = function() {
+            finish(new Error(model + ' timed out. Try a smaller/faster model.'));
+        };
+        req.send(JSON.stringify(body));
+    } catch (e) {
+        finish(e);
+    }
 };

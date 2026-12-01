@@ -26,12 +26,13 @@ exports.search = function(query, callback) {
         callback(new Error('A place name is required.'));
         return;
     }
-    var key = clean.toLowerCase();
+    var base = config.getNominatimBaseUrl();
+    var key = base + '|' + clean.toLowerCase();
     if (Object.prototype.hasOwnProperty.call(cache, key)) {
         setTimeout(function() { callback(null, cache[key]); }, 0);
         return;
     }
-    queue.push({key: key, query: clean, callback: callback});
+    queue.push({key: key, base: base, query: clean, callback: callback});
     pump();
 };
 
@@ -51,7 +52,7 @@ function startNext() {
         return;
     }
     lastStartedAt = Date.now();
-    var base = config.getNominatimBaseUrl();
+    var base = item.base || config.getNominatimBaseUrl();
     var url = base + '/search?format=json&limit=1&q=' + encodeURIComponent(item.query);
     var req = new XMLHttpRequest();
     var finished = false;
@@ -69,38 +70,48 @@ function startNext() {
         item.callback(err, results);
     }
 
-    req.open('GET', url, true);
-    req.timeout = 12000;
-    req.setRequestHeader('Accept', 'application/json');
-    try {
-        // PebbleKit JS permits this; browser WebViews may forbid User-Agent.
-        req.setRequestHeader('User-Agent', 'Mica/0.1 (Pebble watch app)');
-    } catch (e) {
-        console.log('Nominatim User-Agent is controlled by the host runtime.');
+    if (!/^https?:\/\//i.test(url)) {
+        finish(new Error('Invalid Nominatim URL'));
+        return;
     }
-    req.onload = function() {
-        if (req.readyState !== 4) {
-            return;
-        }
-        if (req.status < 200 || req.status >= 300) {
-            finish(new Error('HTTP ' + req.status + ': ' + String(req.responseText || '').substring(0, 120)));
-            return;
-        }
+    try {
+        req.open('GET', url, true);
+        req.timeout = 12000;
+        req.setRequestHeader('Accept', 'application/json');
         try {
-            finish(null, JSON.parse(req.responseText));
+            // PebbleKit JS permits this; browser WebViews may forbid User-Agent.
+            req.setRequestHeader('User-Agent', 'Mica/0.1 (Pebble watch app)');
         } catch (e) {
-            finish(e);
+            console.log('Nominatim User-Agent is controlled by the host runtime.');
         }
-    };
-    req.onerror = function() { finish(new Error('network error')); };
-    req.ontimeout = function() { finish(new Error('request timed out')); };
-    req.send();
+        req.onload = function() {
+            if (req.readyState !== 4) {
+                return;
+            }
+            if (req.status < 200 || req.status >= 300) {
+                finish(new Error('HTTP ' + req.status + ': ' + String(req.responseText || '').substring(0, 120)));
+                return;
+            }
+            try {
+                finish(null, JSON.parse(req.responseText));
+            } catch (e) {
+                finish(e);
+            }
+        };
+        req.onerror = function() { finish(new Error('network error')); };
+        req.ontimeout = function() { finish(new Error('request timed out')); };
+        req.send();
+    } catch (e) {
+        finish(e);
+    }
 }
 
 function remember(key, results) {
-    if (cacheKeys.length >= CACHE_LIMIT) {
-        delete cache[cacheKeys.shift()];
+    if (!Object.prototype.hasOwnProperty.call(cache, key)) {
+        if (cacheKeys.length >= CACHE_LIMIT) {
+            delete cache[cacheKeys.shift()];
+        }
+        cacheKeys.push(key);
     }
     cache[key] = results;
-    cacheKeys.push(key);
 }

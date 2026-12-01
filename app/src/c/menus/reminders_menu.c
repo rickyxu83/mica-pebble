@@ -61,6 +61,7 @@ typedef struct {
 
 static void prv_window_load(Window *window);
 static void prv_window_appear(Window *window);
+static void prv_window_disappear(Window *window);
 static void prv_window_unload(Window *window);
 static void prv_fetch_reminders(Window *window);
 static void prv_app_message_received(DictionaryIterator *iter, void *context);
@@ -84,6 +85,7 @@ void reminders_menu_push() {
   window_set_window_handlers(window, (WindowHandlers) {
     .load = prv_window_load,
     .appear = prv_window_appear,
+    .disappear = prv_window_disappear,
     .unload = prv_window_unload,
   });
   mica_animate_window_push(window);
@@ -98,7 +100,8 @@ static void prv_show_empty(Window *window) {
   // Remove the menu and loading animation if present
   layer_remove_from_parent(menu_layer_get_layer(data->menu_layer));
   if (data->loading_layer) {
-    layer_remove_from_parent(data->loading_layer);
+    thinking_layer_destroy(data->loading_layer);
+    data->loading_layer = NULL;
   }
   window_set_click_config_provider(window, NULL);
 
@@ -204,9 +207,33 @@ static void prv_window_appear(Window *window) {
   mica_page_apply_background(window);
   prv_header_apply_colors(data, mica_page_color(), GColorBlack);
   prv_header_update_time(data);
+  menu_layer_set_normal_colors(data->menu_layer, mica_page_color(), GColorBlack);
+  menu_layer_set_highlight_colors(data->menu_layer, SELECTION_HIGHLIGHT_COLOUR,
+      gcolor_legible_over(SELECTION_HIGHLIGHT_COLOUR));
+}
+
+static void prv_window_disappear(Window *window) {
+  RemindersMenuData *data = window_get_user_data(window);
+  if (data->empty_face_layer) {
+    face_layer_idle_stop(data->empty_face_layer);
+  }
+}
+
+static void prv_free_reminders(RemindersMenuData *data) {
+  if (data->reminders) {
+    for (uint16_t i = 0; i < data->num_reminders; i++) {
+      free(data->reminders[i].text);
+      free(data->reminders[i].id);
+    }
+    free(data->reminders);
+    data->reminders = NULL;
+  }
+  data->num_reminders = 0;
+  data->reminders_capacity = 0;
 }
 
 static void prv_window_unload(Window *window) {
+  mica_transition_cancel_for_window(window);
   RemindersMenuData *data = window_get_user_data(window);
   if (data->header_tick_handle) {
     events_tick_timer_service_unsubscribe(data->header_tick_handle);
@@ -217,6 +244,7 @@ static void prv_window_unload(Window *window) {
   layer_destroy(data->header_separator);
   if (data->loading_layer) {
     thinking_layer_destroy(data->loading_layer);
+    data->loading_layer = NULL;
   }
   if (data->empty_text_layer) {
     text_layer_destroy(data->empty_text_layer);
@@ -226,21 +254,17 @@ static void prv_window_unload(Window *window) {
     face_layer_destroy(data->empty_face_layer);
   }
   events_app_message_unsubscribe(data->app_message_handle);
-  
-  // Free all reminder texts and the reminders array
-  for (uint16_t i = 0; i < data->num_reminders; i++) {
-    free(data->reminders[i].text);
-    free(data->reminders[i].id);
-  }
-  free(data->reminders);
-  
+  prv_free_reminders(data);
   free(data);
   window_destroy(window);
 }
 
 static void prv_fetch_reminders(Window *window) {
   DictionaryIterator *iter;
-  app_message_outbox_begin(&iter);
+  AppMessageResult res = app_message_outbox_begin(&iter);
+  if (res != APP_MSG_OK || !iter) {
+    return;
+  }
   dict_write_uint8(iter, MESSAGE_KEY_REMINDER_LIST_REQUEST, 1);
   app_message_outbox_send();
 }
@@ -252,13 +276,17 @@ static void prv_app_message_received(DictionaryIterator *iter, void *context) {
 
   Tuple *count_tuple = dict_find(iter, MESSAGE_KEY_REMINDER_COUNT);
   if (count_tuple) {
-    // Allocate space for reminders
-    data->reminders_capacity = count_tuple->value->uint16;
-    if (data->reminders_capacity == 0) {
+    prv_free_reminders(data);
+    int32_t raw_count = count_tuple->value->int32;
+    if (raw_count <= 0) {
       // No reminders - show empty state
       prv_show_empty(window);
       return;
     }
+    if (raw_count > 64) {
+      raw_count = 64;
+    }
+    data->reminders_capacity = (uint16_t)raw_count;
     data->reminders = bmalloc(sizeof(Reminder) * data->reminders_capacity);
     data->num_reminders = 0;
     return;
@@ -268,7 +296,7 @@ static void prv_app_message_received(DictionaryIterator *iter, void *context) {
   Tuple *id_tuple = dict_find(iter, MESSAGE_KEY_REMINDER_ID);
   Tuple *time_tuple = dict_find(iter, MESSAGE_KEY_REMINDER_TIME);
 
-  if (text_tuple && id_tuple && time_tuple && data->num_reminders < data->reminders_capacity) {
+  if (text_tuple && id_tuple && time_tuple && data->reminders && data->num_reminders < data->reminders_capacity) {
     // Allocate and copy the text
     size_t text_len = strlen(text_tuple->value->cstring) + 1;
     data->reminders[data->num_reminders].text = bmalloc(text_len);
@@ -288,7 +316,10 @@ static void prv_app_message_received(DictionaryIterator *iter, void *context) {
       window_set_background_color(window, GColorWhite);
       prv_header_apply_colors(data, GColorWhite, GColorBlack);
       data->loading = false;
-      layer_remove_from_parent(data->loading_layer);
+      if (data->loading_layer) {
+        thinking_layer_destroy(data->loading_layer);
+        data->loading_layer = NULL;
+      }
       layer_add_child(root_layer, menu_layer_get_layer(data->menu_layer));
       menu_layer_set_click_config_onto_window(data->menu_layer, window);
       menu_layer_reload_data(data->menu_layer);
@@ -304,20 +335,25 @@ static uint16_t prv_get_num_rows(MenuLayer *menu_layer, uint16_t section_index, 
 static void prv_draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index, void *context) {
   RemindersMenuData *data = window_get_user_data(context);
   Reminder *reminder = &data->reminders[cell_index->row];
+  const FontsConfig *fonts = fonts_get_config();
 
   char time_text[32];
   format_datetime(time_text, sizeof(time_text), reminder->time);
 
   GRect bounds = layer_get_bounds(cell_layer);
+  GColor fg = menu_cell_layer_is_highlighted(cell_layer)
+      ? gcolor_legible_over(SELECTION_HIGHLIGHT_COLOUR)
+      : GColorBlack;
+  graphics_context_set_text_color(ctx, fg);
   graphics_draw_text(ctx, reminder->text,
-    fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-    GRect(4, -4, bounds.size.w - 8, 24),
+    i18n_is_chinese() ? fonts->title_font : fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+    GRect(4, i18n_is_chinese() ? 1 : -4, bounds.size.w - 8, 24),
     GTextOverflowModeTrailingEllipsis,
     GTextAlignmentLeft,
     NULL);
   graphics_draw_text(ctx, time_text,
-    fonts_get_system_font(FONT_KEY_GOTHIC_18),
-    GRect(4, 20, bounds.size.w - 8, 18),
+    i18n_is_chinese() ? fonts->small_font : fonts_get_system_font(FONT_KEY_GOTHIC_18),
+    GRect(4, i18n_is_chinese() ? 22 : 20, bounds.size.w - 8, 20),
     GTextOverflowModeTrailingEllipsis,
     GTextAlignmentLeft,
     NULL);
@@ -333,7 +369,7 @@ static void prv_select_click(MenuLayer *menu_layer, MenuIndex *cell_index, void 
   
   // Show action menu for deletion
   ActionMenuLevel *root_level = baction_menu_level_create(1);
-  action_menu_level_add_action(root_level, "Delete", prv_delete_reminder_callback, reminder);
+  action_menu_level_add_action(root_level, S(STR_DELETE), prv_delete_reminder_callback, reminder);
   
   ActionMenuConfig config = (ActionMenuConfig) {
     .root_level = root_level,
@@ -355,9 +391,10 @@ static void prv_delete_reminder_callback(ActionMenu *action_menu, const ActionMe
   
   // Send delete message to phone
   DictionaryIterator *iter;
-  app_message_outbox_begin(&iter);
-  dict_write_cstring(iter, MESSAGE_KEY_REMINDER_DELETE, reminder->id);
-  app_message_outbox_send();
+  if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
+    dict_write_cstring(iter, MESSAGE_KEY_REMINDER_DELETE, reminder->id);
+    app_message_outbox_send();
+  }
   
   // Update locally
   for (uint16_t i = 0; i < data->num_reminders; i++) {

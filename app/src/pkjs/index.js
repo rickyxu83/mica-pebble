@@ -24,47 +24,128 @@ var customConfigFunction = require('./custom_config');
 var config = require('./config');
 var reminders = require('./reminders');
 var quiet = require('./lib/quiet');
+var messageQueue = require('./lib/message_queue').Queue;
 var package_json = require('package.json');
 var runtimeRouter = require('./agent/runtime_router');
 var diagnostics = require('./agent/diagnostics');
 var localActions = require('./agent/local_actions');
+var stt = require('./agent/stt');
 
+
+// Only these 10 keys are consumed by the watch (app/src/c/settings/settings.c).
+// Phone-only secrets (API keys, custom endpoints, profile memory) must stay on
+// the phone and never be transmitted over BLE or overflow the 1024-byte inbox.
+var WATCH_SETTING_KEYS = [
+    'QUICK_LAUNCH_BEHAVIOUR',
+    'ALARM_VIBE_PATTERN',
+    'TIMER_VIBE_PATTERN',
+    'CONFIRM_TRANSCRIPTS',
+    'USE_SYSTEM_CJK_FONT',
+    'THEME_COLOUR',
+    'REC_BACKLIGHT_COLOR',
+    'IDLE_EXIT_TIMEOUT',
+    'QUIET_LISTEN',
+    'UI_LANGUAGE',
+    'ASSISTANT_RUNTIME'
+];
 
 // The diagnostics report reaches the settings page through Clay's userData
-// channel: Clay re-reads it every time the page is generated, so refreshing
-// the object before Clay's own showConfiguration handler runs (this
-// listener is registered first) keeps the page current. The report itself
-// never becomes a setting, so it is never sent to the watch.
+// channel. Cap the URL-embedded report so it never exceeds mobile WebView URL
+// length limits. A copy is also mirrored to localStorage so the settings
+// page can always read the latest report even if userData is stale.
 var diagnosticsUserData = {diagnosticsReport: '暂无诊断记录。No diagnostics recorded yet.'};
+var DIAGNOSTICS_REPORT_STORAGE_KEY = 'mica_diagnostics_report';
 
 function refreshDiagnosticsReport() {
     try {
-        diagnosticsUserData.diagnosticsReport = diagnostics.formatReport();
+        var report = diagnostics.formatReport(5000);
+        diagnosticsUserData.diagnosticsReport = report;
+        // Keep Clay's own copy in sync: userData is deep-copied at
+        // construction time, so the settings page would otherwise see a
+        // stale snapshot.
+        try {
+            clay.meta.userData.diagnosticsReport = report;
+        } catch (metaErr) {
+            // Diagnostics must never break the app.
+        }
+        // localStorage mirror is best-effort only; the settings page reads
+        // from userData, which works even when WebView storage is disabled.
+        try {
+            localStorage.setItem(DIAGNOSTICS_REPORT_STORAGE_KEY, report);
+        } catch (storageErr) {
+            // Diagnostics must never break the app.
+        }
     } catch (e) {
         // Diagnostics must never break the app.
     }
 }
 
-Pebble.addEventListener('showConfiguration', refreshDiagnosticsReport);
+var clay = new Clay(clayConfig, customConfigFunction, {
+    autoHandleEvents: false,
+    userData: diagnosticsUserData
+});
 
-var clay = new Clay(clayConfig, customConfigFunction, {userData: diagnosticsUserData});
+Pebble.addEventListener('showConfiguration', function() {
+    // Refresh the report before opening the page so the snapshot is current.
+    // Sending CONFIG_OPEN is deferred to avoid interfering with openURL.
+    refreshDiagnosticsReport();
+    Pebble.openURL(clay.generateUrl());
+    setTimeout(function() {
+        try {
+            messageQueue.enqueue({CONFIG_OPEN: 1});
+        } catch (e) {
+            // Best effort only.
+        }
+    }, 100);
+});
 
-// Registered after Clay's own webviewclosed handler, so Clay has already
-// saved the settings to localStorage when this runs.
 Pebble.addEventListener('webviewclosed', function(e) {
+    // Resume the timeout only after the settings are persisted and pushed.
+    messageQueue.enqueue({CONFIG_CLOSED: 1});
     if (!e || !e.response) {
         return;
+    }
+    try {
+        // Persist all settings locally to localStorage['clay-settings'] without
+        // letting Clay broadcast secrets to the watch.
+        clay.getSettings(e.response, false);
+    } catch (err) {
+        diagnostics.record('exception', 'clay.getSettings: ' + (err && err.message ? err.message : err));
+        return;
+    }
+    var saved = config.getSettings();
+    var watchPayload = {};
+    for (var i = 0; i < WATCH_SETTING_KEYS.length; i++) {
+        var key = WATCH_SETTING_KEYS[i];
+        if (saved[key] !== undefined && saved[key] !== null) {
+            watchPayload[key] = typeof saved[key] === 'boolean' ? (saved[key] ? 1 : 0) : saved[key];
+        }
+    }
+    // Only send a boolean capability flag to the watch; STT URL & key stay on phone.
+    watchPayload.STT_ENABLED = config.isSttConfigured() ? 1 : 0;
+    if (Object.keys(watchPayload).length > 0) {
+        messageQueue.enqueue(watchPayload);
+    }
+    if (config.isLocationEnabled()) {
+        location.update();
+    } else {
+        location.clear();
     }
     try {
         if (config.getSetting('CLEAR_DIAGNOSTICS', false)) {
             diagnostics.clear();
             config.setSetting('CLEAR_DIAGNOSTICS', false);
             diagnostics.record('diagnostics', 'log cleared from settings');
-            refreshDiagnosticsReport();
+        }
+        // Record that the settings page was closed with diagnostics enabled,
+        // so the next open shows at least one event even if nothing else ran.
+        if (config.getSetting('DIAGNOSTICS_ENABLED', false)) {
+            diagnostics.record('settings_saved', 'diagnostics enabled');
         }
     } catch (err) {
         // Diagnostics must never break the app.
     }
+    refreshDiagnosticsReport();
 });
 
 function main() {
@@ -72,27 +153,42 @@ function main() {
     // app was closed mid-dictation, the phone restarted, ...). No-op when
     // there is nothing to restore.
     quiet.stop();
-    location.update();
+    if (config.isLocationEnabled()) {
+        location.update();
+    } else {
+        location.clear();
+    }
+    stt.init();
+    diagnostics.record('app_start', 'Mica PKJS started');
     Pebble.addEventListener('appmessage', handleAppMessage);
+    messageQueue.enqueue({STT_ENABLED: config.isSttConfigured() ? 1 : 0});
 }
 
 function runAiTest() {
     var agentProviders = require('./agent/providers');
     var startedAt = Date.now();
+    var isChinese = String(config.getSetting('UI_LANGUAGE', '1')) !== '0';
     agentProviders.generate(
         [{type: 'user_input', content: [{type: 'text', text: 'ping'}]}],
         {systemInstruction: 'You are Mica. Reply with exactly: OK', tools: undefined, enableSearchGrounding: false},
         function(err, response) {
+            if (typeof Pebble === 'undefined' || typeof Pebble.showSimpleNotificationOnPebble !== 'function') {
+                return;
+            }
             var providerName = agentProviders.currentProviderName();
             var seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
             if (err) {
-                Pebble.showSimpleNotificationOnPebble('Mica 连接失败',
-                    providerName + ' · ' + seconds + 's\n' + err.message);
+                Pebble.showSimpleNotificationOnPebble(
+                    isChinese ? 'Mica 连接失败' : 'Mica connection failed',
+                    providerName + ' · ' + seconds + 's\n' + err.message
+                );
                 return;
             }
-            Pebble.showSimpleNotificationOnPebble('Mica 连接成功',
-                providerName + ' · ' + seconds + 's\n回复: ' +
-                String(response && response.text ? response.text : '(空)').substring(0, 80));
+            var replyText = String(response && response.text ? response.text : (isChinese ? '(空)' : '(empty)')).substring(0, 80);
+            Pebble.showSimpleNotificationOnPebble(
+                isChinese ? 'Mica 连接成功' : 'Mica connected',
+                providerName + ' · ' + seconds + 's\n' + (isChinese ? '回复: ' : 'Reply: ') + replyText
+            );
         }
     );
 }
@@ -107,11 +203,33 @@ function handleAppMessage(e) {
 }
 
 function handleAppMessageInner(e) {
-    console.log("Inbound app message!");
-    console.log(JSON.stringify(e));
-    var data = e.payload;
+    var data = (e && e.payload) || {};
     if (data.ANDROID_COMPANION_READY) {
         runtimeRouter.recordAndroidCompanionSeen(data.ANDROID_REQUEST_ID);
+        return;
+    }
+    if ('WATCH_READY' in data) {
+        messageQueue.enqueue({STT_ENABLED: config.isSttConfigured() ? 1 : 0});
+        return;
+    }
+    if ('STT_CANCEL' in data) {
+        stt.cancel();
+        return;
+    }
+    if ('STT_CAP_START' in data) {
+        stt.handleCaptureStart(data);
+        return;
+    }
+    if ('STT_CAP_DATA' in data) {
+        stt.handleCaptureData(data);
+        return;
+    }
+    if ('STT_CAP_END' in data) {
+        stt.handleCaptureEnd(data);
+        return;
+    }
+    if ('STT_STOP_REASON' in data) {
+        diagnostics.record('stt_stop_reason', 'reason=' + data.STT_STOP_REASON);
         return;
     }
     if ('QUIET_START' in data) {
@@ -121,10 +239,10 @@ function handleAppMessageInner(e) {
         // the watch is never kept waiting; it also has its own timeout.
         if (config.getSetting('QUIET_LISTEN', true)) {
             quiet.start(function() {
-                Pebble.sendAppMessage({QUIET_READY: 1});
+                messageQueue.enqueue({QUIET_READY: 1});
             });
         } else {
-            Pebble.sendAppMessage({QUIET_READY: 1});
+            messageQueue.enqueue({QUIET_READY: 1});
         }
         return;
     }
@@ -143,10 +261,9 @@ function handleAppMessageInner(e) {
         if (localActions.tryHandle(data)) {
             return;
         }
-        console.log("Starting a new Session...");
         diagnostics.record('session_start', 'thread=' + (data.THREAD_ID || 'new'));
         diagnostics.record('prompt', String(data.PROMPT).substring(0, 200));
-        var s = new session.Session(data.PROMPT, data.THREAD_ID, data.ANDROID_REQUEST_ID);
+        var s = new session.Session(data.PROMPT, data.THREAD_ID, data.ANDROID_REQUEST_ID, data.PROMPT_CONTEXT);
         s.run();
         return;
     }
@@ -156,23 +273,27 @@ function handleAppMessageInner(e) {
     }
 
     if (data.QUOTA_REQUEST) {
-        console.log("Requesting quota...");
         quota.handleQuotaRequest();
     }
     if ('LOCATION_ENABLED' in data) {
-        config.setSetting("LOCATION_ENABLED", !!data.LOCATION_ENABLED);
-        console.log("Location enabled: " + config.isLocationEnabled());
+        var enabled = !!data.LOCATION_ENABLED;
+        config.setSetting("LOCATION_ENABLED", enabled);
+        if (enabled) {
+            location.update();
+        } else {
+            location.clear();
+        }
         // We need to confirm that we received this for the watch to proceed.
-        Pebble.sendAppMessage({
+        messageQueue.enqueue({
             LOCATION_ENABLED: data.LOCATION_ENABLED,
         });
     }
 }
 
 function doCobbleWarning() {
-    if (window.cobble) {
+    if (typeof window !== 'undefined' && window.cobble) {
         console.log("WARNING: Running Mica on Cobble is not supported, and has multiple known issues.");
-        Pebble.sendAppMessage({COBBLE_WARNING: 1});
+        messageQueue.enqueue({COBBLE_WARNING: 1});
     }
 }
 
@@ -188,12 +309,15 @@ Pebble.addEventListener("ready",
             emulator_main.main();
             return;
         }
-        Pebble.getTimelineToken(function(token) {
-            console.log("Entering real mode.");
-            session.userToken = token;
-            main();
-        }, function(e) {
-            console.log("Get timeline token failed???", e);
-        })
+        // Always start main() unconditionally so optional Timeline permission
+        // denial or offline launch never bricks AppMessage handling.
+        main();
+        if (typeof Pebble.getTimelineToken === 'function') {
+            Pebble.getTimelineToken(function(token) {
+                session.userToken = token;
+            }, function(err) {
+                console.log("Get timeline token unavailable: " + err);
+            });
+        }
     }
 );

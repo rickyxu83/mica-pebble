@@ -17,13 +17,44 @@
 var message_keys = require('message_keys');
 var diagnostics = require('../agent/diagnostics');
 
+// Serialize watch alarm/timer roundtrips so temporary appmessage listeners
+// never collide when two alarm operations run back-to-back.
+var alarmQueue = [];
+var alarmBusy = false;
+
+function enqueueAlarmOp(fn) {
+    alarmQueue.push(fn);
+    drainAlarmQueue();
+}
+
+function drainAlarmQueue() {
+    if (alarmBusy || !alarmQueue.length) {
+        return;
+    }
+    alarmBusy = true;
+    var fn = alarmQueue.shift();
+    fn(function() {
+        alarmBusy = false;
+        drainAlarmQueue();
+    });
+}
+
 function setAlarm(session, message, callback) {
+    enqueueAlarmOp(function(done) {
+        runSetAlarm(session, message, function(res) {
+            done();
+            callback(res);
+        });
+    });
+}
+
+function runSetAlarm(session, message, callback) {
     var time = message['time'];
     var name = message['name'] || null;
     var isTimer = !!message['isTimer'];
     var cancelling = !!message['cancel'];
     var date = new Date(time);
-    var unixTime = date.getTime() / 1000;
+    var unixTime = Math.floor(date.getTime() / 1000);
     if (isTimer && !cancelling) {
         var duration = message['duration'];
         if (!duration) {
@@ -31,7 +62,7 @@ function setAlarm(session, message, callback) {
             return;
         }
         // the real unix time will be calculated by the watch to avoid time sync errors.
-        unixTime = duration;
+        unixTime = Math.round(duration);
     }
     if (isNaN(unixTime) && (!cancelling)) {
         callback({"error": "Invalid time string '" + time + "'."});
@@ -41,12 +72,15 @@ function setAlarm(session, message, callback) {
         unixTime = 0;
     }
     console.log("Trying to set " + (isTimer ? "timer" : "alarm") + " for " + unixTime + " (" + time + ")");
-    
+
+    var finished = false;
     var timeout = setTimeout(function() {
+        if (finished) return;
+        finished = true;
+        cleanup();
         console.log("Timed out, returning error message.");
         diagnostics.record('alarm_result', 'timeout after 2000ms waiting for SET_ALARM_RESULT (isTimer=' + isTimer + ', unixTime=' + unixTime + ')');
         callback({"error": "Timed out waiting for a response from the watch."});
-        cleanup();
     }, 2000);
 
     var cleanup = function() {
@@ -59,6 +93,9 @@ function setAlarm(session, message, callback) {
     var handleMessage = function(event) {
         var data = event.payload;
         if ('SET_ALARM_RESULT' in data) {
+            if (finished) return;
+            finished = true;
+            cleanup();
             var result = data['SET_ALARM_RESULT'];
             diagnostics.record('alarm_result', 'SET_ALARM_RESULT code=' + result + ' (isTimer=' + isTimer + ', unixTime=' + unixTime + ')');
             console.log("Got an alarm response: " + result);
@@ -90,14 +127,13 @@ function setAlarm(session, message, callback) {
                 callback({"error": "Something unexpected went wrong."});
                 break;
             }
-            cleanup();
         }
     };
     Pebble.addEventListener('appmessage', handleMessage);
     if (!cancelling) {
         var request = {
             SET_ALARM_TIME: unixTime,
-            SET_ALARM_IS_TIMER: isTimer,
+            SET_ALARM_IS_TIMER: isTimer ? 1 : 0,
         };
         if (name) {
             request.SET_ALARM_NAME = name;
@@ -111,22 +147,34 @@ function setAlarm(session, message, callback) {
     } else {
         session.enqueue({
             CANCEL_ALARM_TIME: unixTime,
-            CANCEL_ALARM_IS_TIMER: isTimer,
+            CANCEL_ALARM_IS_TIMER: isTimer ? 1 : 0,
         });
     }
     console.log("Sent set_alarm request to Pebble.");
 }
 
 function getAlarm(session, message, callback) {
+    enqueueAlarmOp(function(done) {
+        runGetAlarm(session, message, function(res) {
+            done();
+            callback(res);
+        });
+    });
+}
+
+function runGetAlarm(session, message, callback) {
     var isTimer = message['isTimer'];
     console.log("Getting " + (isTimer ? "timers" : "alarms") + "...");
 
 
+    var finished = false;
     var timeout = setTimeout(function() {
+        if (finished) return;
+        finished = true;
+        cleanup();
         console.log("Timed out, returning error message.");
         diagnostics.record('alarm_result', 'get_alarm timeout after 2000ms (isTimer=' + isTimer + ')');
         callback({"error": "Timed out waiting for a response from the watch."});
-        cleanup();
     }, 2000);
 
     var cleanup = function() {
@@ -136,7 +184,7 @@ function getAlarm(session, message, callback) {
     }
 
     var leftPad2 = function(number) {
-        if (number == 0) {
+        if (number <= 0) {
             return "00";
         }
         if (number < 10) {
@@ -150,6 +198,9 @@ function getAlarm(session, message, callback) {
         if (!(message_keys.GET_ALARM_RESULT in data)) {
             return;
         }
+        if (finished) return;
+        finished = true;
+        cleanup();
         console.log("got response from watch");
         var obj = {"status": "ok"};
         var resp = [];
@@ -160,7 +211,7 @@ function getAlarm(session, message, callback) {
             var alarmTime = data[message_keys.GET_ALARM_RESULT + i + 1];
             var alarmName = data[message_keys.GET_ALARM_NAME + i + 1] || null;
             if (isTimer) {
-                var secondsLeft = alarmTime - watchTime;
+                var secondsLeft = Math.max(0, alarmTime - watchTime);
                 var formattedTimeLeft = "";
                 var hours = Math.floor(secondsLeft / 3600);
                 var minutes = Math.floor((secondsLeft % 3600) / 60);
@@ -174,7 +225,7 @@ function getAlarm(session, message, callback) {
                 resp.push(r);
             } else {
                 var date = new Date(alarmTime * 1000);
-                var formatted = (1900 + date.getYear()) + "-" + leftPad2(date.getMonth() + 1) + "-" + leftPad2(date.getDate()) + "T" + leftPad2(date.getHours()) + ":" + leftPad2(date.getMinutes()) + ":" + leftPad2(date.getSeconds());
+                var formatted = date.getFullYear() + "-" + leftPad2(date.getMonth() + 1) + "-" + leftPad2(date.getDate()) + "T" + leftPad2(date.getHours()) + ":" + leftPad2(date.getMinutes()) + ":" + leftPad2(date.getSeconds());
                 var tzOffset = -date.getTimezoneOffset();
                 formatted += (tzOffset < 0) ? "-" : "+";
                 if (tzOffset < 0) {
@@ -189,11 +240,10 @@ function getAlarm(session, message, callback) {
             }
         }
         callback(obj);
-        cleanup();
     }
     Pebble.addEventListener('appmessage', handleMessage);
     session.enqueue({
-        GET_ALARM_OR_TIMER: isTimer,
+        GET_ALARM_OR_TIMER: isTimer ? 1 : 0,
     });
 }
 

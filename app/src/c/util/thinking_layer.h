@@ -19,10 +19,9 @@
 
 #include <pebble.h>
 
-// These are recommendations - it will scale to any size. The height
-// fits the mini thinking face (see util/face_layer.h).
-#define THINKING_LAYER_WIDTH 96
-#define THINKING_LAYER_HEIGHT 88
+// Compact Radio LCD [RX] scanner strip shown while awaiting a reply.
+#define THINKING_LAYER_WIDTH 168
+#define THINKING_LAYER_HEIGHT 34
 
 typedef Layer ThinkingLayer;
 

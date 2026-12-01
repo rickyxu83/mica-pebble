@@ -90,6 +90,7 @@ FontsSpec s_specs[] = {
 };
 
 static FontsConfig s_config;
+static const FontsSpec *s_loaded_spec;
 static bool s_chinese_font_loaded;
 
 static GFont prv_load_font(const char *system_key, uint32_t resource_id) {
@@ -107,7 +108,33 @@ static void prv_unload_font(const char *system_key, GFont font) {
 
 void fonts_load(void) {
   s_chinese_font_loaded = false;
-  const FontsSpec *spec = &s_specs[preferred_content_size()];
+  size_t idx = (size_t)preferred_content_size();
+  if (idx >= ARRAY_LENGTH(s_specs)) {
+    idx = ARRAY_LENGTH(s_specs) - 1;
+  }
+  const FontsSpec *spec = &s_specs[idx];
+  s_loaded_spec = spec;
+
+  if (i18n_is_chinese() && !settings_get_use_system_cjk_font()) {
+    // Embedded subset font. Users with a CJK language pack should enable
+    // "使用系统字体" in settings to get the pack's full coverage instead.
+    GFont chinese = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_MICA_ZH_18));
+    s_config = (FontsConfig) {
+      .title_font = chinese,
+      .title_font_cap = 18,
+      .text_font = chinese,
+      .text_font_cap = 18,
+      .small_font = chinese,
+      .small_font_cap = 18,
+      .content_font = fonts_get_system_font(spec->content_font),
+      .content_font_cap = spec->content_font_cap,
+      .small_content_font = fonts_get_system_font(spec->small_content_font),
+      .small_content_font_cap = spec->small_content_font_cap,
+    };
+    s_chinese_font_loaded = true;
+    return;
+  }
+
   s_config = (FontsConfig) {
     .title_font = prv_load_font(spec->title_font, spec->title_font_custom),
     .title_font_cap = spec->title_font_cap,
@@ -120,24 +147,6 @@ void fonts_load(void) {
     .small_content_font = fonts_get_system_font(spec->small_content_font),
     .small_content_font_cap = spec->small_content_font_cap,
   };
-  if (i18n_is_chinese() && !settings_get_use_system_cjk_font()) {
-    // Embedded subset font. Users with a CJK language pack should enable
-    // "使用系统字体" in settings to get the pack's full coverage instead.
-    if (!spec->title_font) {
-      fonts_unload_custom_font(s_config.title_font);
-    }
-    if (!spec->text_font) {
-      fonts_unload_custom_font(s_config.text_font);
-    }
-    GFont chinese = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_MICA_ZH_18));
-    s_config.title_font = chinese;
-    s_config.title_font_cap = 18;
-    s_config.text_font = chinese;
-    s_config.text_font_cap = 18;
-    s_config.small_font = chinese;
-    s_config.small_font_cap = 18;
-    s_chinese_font_loaded = true;
-  }
 }
 
 void fonts_unload(void) {
@@ -146,9 +155,12 @@ void fonts_unload(void) {
     s_chinese_font_loaded = false;
     return;
   }
-  const FontsSpec *spec = &s_specs[preferred_content_size()];
-  prv_unload_font(spec->title_font, s_config.title_font);
-  prv_unload_font(spec->text_font, s_config.text_font);
+  if (!s_loaded_spec) {
+    return;
+  }
+  prv_unload_font(s_loaded_spec->title_font, s_config.title_font);
+  prv_unload_font(s_loaded_spec->text_font, s_config.text_font);
+  s_loaded_spec = NULL;
 }
 
 const FontsConfig *fonts_get_config(void) {

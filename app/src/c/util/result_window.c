@@ -128,7 +128,7 @@ static void prv_window_load(Window* window) {
     bitmap_layer_set_background_color(data->bitmap_image_layer, GColorClear);
     bitmap_layer_set_compositing_mode(data->bitmap_image_layer, GCompOpSet);
     layer_add_child(root_layer, bitmap_layer_get_layer(data->bitmap_image_layer));
-  } else {
+  } else if (data->image) {
     GSize image_size = gdraw_command_image_get_bounds_size(data->image);
     data->image_layer = vector_layer_create(GRect(bounds.size.w / 2 - image_size.w / 2, bounds.size.h - image_size.h - 5, image_size.w, image_size.h));
     vector_layer_set_vector(data->image_layer, data->image);
@@ -144,6 +144,7 @@ static void prv_window_load(Window* window) {
 }
 
 static void prv_window_unload(Window* window) {
+  mica_transition_cancel_for_window(window);
   ResultWindowData* data = window_get_user_data(window);
   text_layer_destroy(data->title_layer);
   text_layer_destroy(data->text_layer);
@@ -184,5 +185,9 @@ static void prv_window_appear(Window* window) {
 
 static void prv_timer_expired(void* context) {
   Window *window = context;
+  ResultWindowData *data = window_get_user_data(window);
+  if (data) {
+    data->timer = NULL;
+  }
   window_stack_remove(window, true);
 }

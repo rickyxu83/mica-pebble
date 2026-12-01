@@ -90,10 +90,14 @@ static void prv_window_appear(Window* window) {
 }
 
 static void prv_window_unload(Window* window) {
+  mica_transition_cancel_for_window(window);
   QuotaWindowData* data = window_get_user_data(window);
   usage_layer_destroy(data->usage_layer);
   text_layer_destroy(data->explanation_layer);
-  thinking_layer_destroy(data->loading_layer);
+  if (data->loading_layer) {
+    thinking_layer_destroy(data->loading_layer);
+    data->loading_layer = NULL;
+  }
   events_app_message_unsubscribe(data->app_message_handle);
   scroll_layer_destroy(data->scroll_layer);
   status_bar_layer_destroy(data->status_bar);
@@ -103,7 +107,11 @@ static void prv_window_unload(Window* window) {
 
 static void prv_fetch_quota(Window* window) {
   DictionaryIterator* iter;
-  app_message_outbox_begin(&iter);
+  AppMessageResult res = app_message_outbox_begin(&iter);
+  if (res != APP_MSG_OK || !iter) {
+    BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Failed to request quota: %d", res);
+    return;
+  }
   dict_write_uint8(iter, MESSAGE_KEY_QUOTA_REQUEST, 1);
   app_message_outbox_send();
 }
@@ -127,24 +135,36 @@ static void prv_app_message_received(DictionaryIterator* iter, void* context) {
   BOBBY_LOG(APP_LOG_LEVEL_INFO, "Quota: %d used, %d remaining", used, remaining);
   Tuple *gemini_tuple = dict_find(iter, MESSAGE_KEY_QUOTA_IS_GEMINI_API);
   Tuple *text_tuple = dict_find(iter, MESSAGE_KEY_QUOTA_RESPONSE_TEXT);
+  int64_t total = (int64_t)used + (int64_t)remaining;
   if (gemini_tuple && gemini_tuple->value->int32 && text_tuple && text_tuple->length > 0) {
-    if (used + remaining > 0) {
-      percentage = ((uint64_t)used * PERCENTAGE_MAX) / (used + remaining);
+    if (total > 0 && used > 0) {
+      percentage = ((uint64_t)used * PERCENTAGE_MAX) / (uint64_t)total;
     } else {
       percentage = 0;
     }
-    strncpy(data->explanation, text_tuple->value->cstring, sizeof(data->explanation));
+    strncpy(data->explanation, text_tuple->value->cstring, sizeof(data->explanation) - 1);
     data->explanation[sizeof(data->explanation) - 1] = '\0';
   } else if (used == 0 && remaining == 0) {
-    strncpy(data->explanation, S(STR_NO_SUBSCRIPTION), sizeof(data->explanation));
+    percentage = 0;
+    strncpy(data->explanation, S(STR_NO_SUBSCRIPTION), sizeof(data->explanation) - 1);
+    data->explanation[sizeof(data->explanation) - 1] = '\0';
+  } else if (total <= 0) {
+    percentage = used > 0 ? PERCENTAGE_MAX : 0;
+    snprintf(data->explanation, sizeof(data->explanation), "You've reached or exceeded your Mica monthly budget estimate. The estimate is informational only; your provider bills actual usage.");
   } else {
-    int display_percent = (int)(((uint64_t)used * 100) / (used + remaining));
-    percentage = ((uint64_t)used * PERCENTAGE_MAX) / (used + remaining);
+    int display_percent = used > 0 ? (int)(((uint64_t)used * 100) / (uint64_t)total) : 0;
+    percentage = used > 0 ? ((uint64_t)used * PERCENTAGE_MAX) / (uint64_t)total : 0;
     snprintf(data->explanation, sizeof(data->explanation), "You've used %d%% of your Mica monthly budget estimate. The estimate is informational only; your provider bills actual usage.", display_percent);
+  }
+  if (percentage > PERCENTAGE_MAX) {
+    percentage = PERCENTAGE_MAX;
   }
   text_layer_set_text(data->explanation_layer, data->explanation);
   usage_layer_set_percentage(data->usage_layer, (int16_t)percentage);
-  layer_remove_from_parent(data->loading_layer);
+  if (data->loading_layer) {
+    thinking_layer_destroy(data->loading_layer);
+    data->loading_layer = NULL;
+  }
   layer_add_child(root_layer, (Layer *)data->scroll_layer);
   mica_round_scroll_text(data->explanation_layer, data->scroll_layer);
   GSize text_size = text_layer_get_content_size(data->explanation_layer);

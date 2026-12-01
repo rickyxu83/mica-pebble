@@ -30,7 +30,10 @@ static int16_t prv_cell_height(MenuLayer *menu, MenuIndex *index, void *context)
 static void prv_draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *context) {
   PromptMenuData *data = context;
   GRect bounds = layer_get_bounds(cell);
-  graphics_context_set_text_color(ctx, GColorBlack);
+  GColor fg = menu_cell_layer_is_highlighted(cell)
+      ? gcolor_legible_over(SELECTION_HIGHLIGHT_COLOUR)
+      : GColorBlack;
+  graphics_context_set_text_color(ctx, fg);
   graphics_draw_text(ctx, data->items[index->row], fonts_get_config()->small_font,
       GRect(PBL_IF_ROUND_ELSE(12, 8), 3, bounds.size.w - PBL_IF_ROUND_ELSE(24, 16), bounds.size.h - 6),
       GTextOverflowModeWordWrap, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft), NULL);
@@ -45,6 +48,8 @@ static void prv_appear(Window *window) {
   PromptMenuData *data = window_get_user_data(window);
   mica_page_apply_background(window);
   menu_layer_set_normal_colors(data->menu, mica_page_color(), GColorBlack);
+  menu_layer_set_highlight_colors(data->menu, SELECTION_HIGHLIGHT_COLOUR,
+      gcolor_legible_over(SELECTION_HIGHLIGHT_COLOUR));
 }
 
 static void prv_load(Window *window) {
@@ -65,10 +70,15 @@ static void prv_load(Window *window) {
 }
 
 static void prv_unload(Window *window) {
+  mica_transition_cancel_for_window(window);
   PromptMenuData *data = window_get_user_data(window);
   menu_layer_destroy(data->menu);
-  free(data->items[0]);
-  free(data->items);
+  if (data->items) {
+    if (data->count > 0) {
+      free(data->items[0]);
+    }
+    free(data->items);
+  }
   free(data);
   window_destroy(window);
 }
