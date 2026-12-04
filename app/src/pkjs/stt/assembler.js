@@ -4,6 +4,7 @@ var protocol = require('../core/protocol');
 
 var MIN_AUDIO_MS = 80;
 var MAX_DROP_RATIO = 0.15;
+var TAIL_FADE_MS = 10; // Gentle 10 ms linear fade-out (80 samples @ 8 kHz); zero samples ever dropped
 
 function writeAscii(view, offset, str) {
     for (var i = 0; i < str.length; i++) {
@@ -21,6 +22,43 @@ function writeU32LE(view, offset, val) {
 function writeU16LE(view, offset, val) {
     view[offset] = val & 0xFF;
     view[offset + 1] = (val >> 8) & 0xFF;
+}
+
+/**
+ * Applies a non-destructive linear fade-out across the final `fadeMs` (default 10 ms)
+ * of the ordered Int16Array chunks in-place (on shallow copies so caller chunks stay clean).
+ * Never drops a single sample; tapers smoothly to 0 to eliminate end-of-stream truncation pops.
+ */
+function applyTailFadeOut(int16Chunks, sampleRate, fadeMs) {
+    var totalSamples = 0;
+    for (var i = 0; i < int16Chunks.length; i++) {
+        totalSamples += int16Chunks[i].length;
+    }
+    var fadeSamples = Math.min(totalSamples, Math.round((sampleRate * fadeMs) / 1000));
+    if (fadeSamples <= 1) {
+        return int16Chunks;
+    }
+    var fadeStart = totalSamples - fadeSamples;
+    var out = [];
+    var globalPos = 0;
+    for (var c = 0; c < int16Chunks.length; c++) {
+        var src = int16Chunks[c];
+        var chunkEnd = globalPos + src.length;
+        if (chunkEnd <= fadeStart) {
+            out.push(src);
+        } else {
+            var copy = new Int16Array(src);
+            var localStart = Math.max(0, fadeStart - globalPos);
+            for (var s = localStart; s < copy.length; s++) {
+                var idxInFade = (globalPos + s) - fadeStart; // 0 .. fadeSamples-1
+                var gain = (fadeSamples - 1 - idxInFade) / (fadeSamples - 1);
+                copy[s] = Math.round(copy[s] * gain);
+            }
+            out.push(copy);
+        }
+        globalPos = chunkEnd;
+    }
+    return out;
 }
 
 /**
@@ -162,7 +200,8 @@ function createAssembler(roundId, codecTag, startedAtMs) {
 
             var totalMissing = missingSeqs.length + (watchDropped || 0);
             var dropRatio = totalSlots > 0 ? (missingSeqs.length / totalSlots) : 0;
-            var wavBytes = encodeWav(ordered, sampleRate);
+            var faded = applyTailFadeOut(ordered, sampleRate, TAIL_FADE_MS);
+            var wavBytes = encodeWav(faded, sampleRate);
 
             var meta = {
                 round: roundId,
@@ -205,5 +244,7 @@ function createAssembler(roundId, codecTag, startedAtMs) {
 
 exports.MIN_AUDIO_MS = MIN_AUDIO_MS;
 exports.MAX_DROP_RATIO = MAX_DROP_RATIO;
+exports.TAIL_FADE_MS = TAIL_FADE_MS;
+exports.applyTailFadeOut = applyTailFadeOut;
 exports.encodeWav = encodeWav;
 exports.createAssembler = createAssembler;

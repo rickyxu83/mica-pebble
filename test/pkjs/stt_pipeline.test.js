@@ -8,6 +8,7 @@ var transport = require('../../app/src/pkjs/core/transport');
 var decoder = require('../../app/src/pkjs/stt/decoder');
 var assemblerMod = require('../../app/src/pkjs/stt/assembler');
 var forensic = require('../../app/src/pkjs/stt/forensic');
+var sttClient = require('../../app/src/pkjs/stt/client');
 var sttPipeline = require('../../app/src/pkjs/stt/pipeline');
 
 var memStorage = {};
@@ -52,6 +53,36 @@ assert.strictEqual(finGap.meta.totalSamples, 960, 'must pad missing seq with exa
 assert.strictEqual(finGap.rejectReason, 'ble_drop');
 assert.strictEqual(finGap.wavBytes.length, 44 + 960 * 2);
 
+// 2b. 10 ms tail fade-out: zero samples dropped, prefix untouched, final 80 samples taper cleanly to 0
+var c1 = new Int16Array(320);
+var c2 = new Int16Array(320);
+for (var fi = 0; fi < 320; fi++) { c1[fi] = 10000; c2[fi] = 10000; }
+var faded = assemblerMod.applyTailFadeOut([c1, c2], 8000, 10);
+assert.strictEqual(faded.length, 2);
+assert.strictEqual(faded[0].length + faded[1].length, 640, 'tail fade-out must never drop samples');
+assert.strictEqual(faded[0][319], 10000, 'samples before final 10 ms must be bit-exact untouched');
+assert.strictEqual(faded[1][239], 10000, 'sample immediately before fade window must be untouched');
+assert.strictEqual(faded[1][240], 10000, 'first sample of fade window has gain=1.0');
+assert.ok(faded[1][280] > 4500 && faded[1][280] < 5500, 'midpoint of 10 ms fade should be ~0.5');
+assert.strictEqual(faded[1][319], 0, 'final sample must taper cleanly to 0');
+
+// 2c. Prompt & language hardening for Groq Whisper vs SiliconFlow SenseVoice
+assert.strictEqual(
+    sttClient.resolvePrompt({ transport: 'whisper', provider: 'groq', prompt: '' }, 'zh'),
+    sttClient.DEFAULT_ZH_SIMPLIFIED_PROMPT,
+    'Groq zh with empty hotwords must inject Simplified Chinese bias prompt'
+);
+assert.strictEqual(
+    sttClient.resolvePrompt({ transport: 'whisper', provider: 'groq', prompt: '番茄钟、日程' }, 'zh'),
+    sttClient.DEFAULT_ZH_SIMPLIFIED_PROMPT + ' 番茄钟、日程',
+    'Groq zh must combine Simplified bias prompt with user hotwords'
+);
+assert.strictEqual(
+    sttClient.resolvePrompt({ transport: 'whisper', provider: 'siliconflow', prompt: '' }, 'zh'),
+    '',
+    'SiliconFlow SenseVoiceSmall has no Whisper prompt decoder when user hotwords are blank'
+);
+
 // 3. Full pipeline + forensic capture + LAN POST + temperature=0 & empty default prompt
 var sentToWatch = [];
 var mockPebble = {
@@ -90,7 +121,8 @@ function FakeXhr() {
             sttMultipartBody = Buffer.from(body).toString('utf8');
             setTimeout(function() {
                 self.status = 200;
-                self.responseText = JSON.stringify({ text: '测试测试' });
+                // Simulate Whisper returning Traditional Chinese -> pipeline must convert to Simplified immediately!
+                self.responseText = JSON.stringify({ text: '驗證碼 384920，設置鬧鐘' });
                 self.onload();
             }, 5);
         } else {
@@ -117,22 +149,23 @@ for (var s = 0; s < 4; s++) {
 sttPipeline.handleMessage({ VOICE_END: 4, VOICE_ROUND: 7 }, opts);
 
 setTimeout(function() {
-    // Verify watch received exact transcript for round 7
+    // Verify watch received Simplified Chinese transcript for round 7 (T2S ran BEFORE watch display)
     var reply = sentToWatch.find(function(m) { return m.VOICE_TEXT !== undefined; });
     assert.ok(reply, 'expected VOICE_TEXT sent to watch');
     assert.strictEqual(reply.VOICE_ROUND, 7);
-    assert.strictEqual(reply.VOICE_TEXT, '测试测试');
+    assert.strictEqual(reply.VOICE_TEXT, '验证码 384920，设置闹钟');
 
-    // Verify temperature=0, language=zh, and NO default prompt in multipart
+    // Verify temperature=0, language=zh, and Simplified Chinese bias prompt sent to Groq Whisper
     assert.ok(sttMultipartBody.indexOf('name="temperature"\r\n\r\n0') >= 0);
     assert.ok(sttMultipartBody.indexOf('name="language"\r\n\r\nzh') >= 0);
-    assert.strictEqual(sttMultipartBody.indexOf('name="prompt"'), -1, 'default prompt must be omitted');
+    assert.ok(sttMultipartBody.indexOf('name="prompt"\r\n\r\n' + sttClient.DEFAULT_ZH_SIMPLIFIED_PROMPT) >= 0,
+        'Groq zh must send Simplified bias prompt even when user hotwords are empty');
 
-    // Verify forensic ring holds bit-identical WAV + transcript metadata + LAN upload fired
+    // Verify forensic ring holds bit-identical WAV + Simplified transcript metadata + LAN upload fired
     var fp = forensic.getClayPayload();
     assert.strictEqual(fp.count, 1);
     assert.strictEqual(fp.latest.meta.round, 7);
-    assert.strictEqual(fp.latest.meta.transcript, '测试测试');
+    assert.strictEqual(fp.latest.meta.transcript, '验证码 384920，设置闹钟');
     assert.strictEqual(typeof fp.latest.meta.speechPct, 'number');
     assert.ok(fp.latest.wavBase64.length > 100);
     assert.ok(uploadedUrls.some(function(u) { return u.indexOf('8787/mica-wav') >= 0; }));
@@ -145,7 +178,7 @@ setTimeout(function() {
     var reloaded = forensic.getClayPayload();
     assert.strictEqual(reloaded.count, 1);
     assert.strictEqual(reloaded.latest.meta.round, 7);
-    assert.strictEqual(reloaded.latest.meta.transcript, '测试测试');
+    assert.strictEqual(reloaded.latest.meta.transcript, '验证码 384920，设置闹钟');
     assert.strictEqual(reloaded.latest.wavBase64, savedB64, 'WAV must survive PKJS restart');
     console.log('stt_pipeline.test.js passed');
 }, 60);

@@ -59,6 +59,36 @@ router.handlePrompt('今日简报', '', {
         assert.strictEqual(cErr, null);
         assert.ok(clarifyCaptured.indexOf('alarm_day') >= 0 && clarifyCaptured.indexOf('明天早上') >= 0);
         assert.strictEqual(cOut, '好的，已按明天早上处理。');
-        console.log('router_e2e.test.js passed');
+
+        // 4. Traditional Chinese prompt is converted to Simplified BEFORE both local intent and AI channel
+        var tradLocalHandled = false;
+        router.handlePrompt('設置五分鐘計時器', 't124', {
+            transport: mockTx,
+            providers: {
+                generate: function() {
+                    throw new Error('Traditional local timer command must hit local intent after T2S, not AI');
+                }
+            }
+        }, function(tErr, tOut) {
+            assert.strictEqual(tErr, null);
+            assert.strictEqual(tOut, 'local');
+            tradLocalHandled = true;
+        });
+        assert.strictEqual(tradLocalHandled, true);
+
+        var aiPromptCaptured = null;
+        router.handlePrompt('請解釋一下什麼是量子計算？', 't125', {
+            transport: mockTx,
+            providers: {
+                generate: function(opts, cb) {
+                    aiPromptCaptured = opts.messages[opts.messages.length - 1].text;
+                    cb(null, { text: '好的', toolCalls: [] });
+                }
+            }
+        }, function(aErr) {
+            assert.strictEqual(aErr, null);
+            assert.strictEqual(aiPromptCaptured, '请解释一下什么是量子计算？');
+            console.log('router_e2e.test.js passed');
+        });
     });
 });

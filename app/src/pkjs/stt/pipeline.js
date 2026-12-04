@@ -8,6 +8,7 @@ var decoder = require('./decoder');
 var assemblerMod = require('./assembler');
 var forensic = require('./forensic');
 var client = require('./client');
+var t2s = require('./t2s');
 
 var TAIL_GRACE_MS = 400;
 
@@ -85,6 +86,7 @@ function finalizeNow(opts) {
             sendError(ctx.round, '转写失败 · 请重试', 'STT FAILED · RETRY');
             return;
         }
+        var cleanText = t2s.toSimplified(text);
         forensic.updateLatestResult(ctx.round, {
             provider: info.provider,
             model: info.model,
@@ -92,12 +94,12 @@ function finalizeNow(opts) {
             promptLen: info.promptLen,
             httpStatus: info.httpStatus,
             httpMs: info.httpMs,
-            transcript: text
+            transcript: cleanText
         });
-        diagnostics.record('stt_ok', 'r=' + ctx.round + ' ms=' + info.httpMs + ' len=' + text.length);
+        diagnostics.record('stt_ok', 'r=' + ctx.round + ' ms=' + info.httpMs + ' len=' + cleanText.length);
         transport.send({
             VOICE_ROUND: ctx.round,
-            VOICE_TEXT: text
+            VOICE_TEXT: cleanText
         });
     });
 }

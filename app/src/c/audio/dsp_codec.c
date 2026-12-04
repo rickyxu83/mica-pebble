@@ -174,19 +174,35 @@ int16_t dsp_ima_decode_nibble(int32_t *pred, int32_t *idx, uint8_t nibble) {
   return (int16_t)*pred;
 }
 
-// 1st-order high-pass filter (a = 245/256, alpha = 11/256 -> fc ≈ 111 Hz @ 16 kHz)
-// followed by +12 dB (4x) soft-limited preamp. Eliminates <100 Hz startup boom &
-// wrist/case rumble (20 Hz >= 15 dB cut) while keeping 300 Hz < 0.8 dB and >300 Hz flat.
+// 2nd-order Butterworth high-pass filter (fc = 155 Hz @ 16 kHz, Q = 0.7071, Q24 fixed-point).
+// Exact DC zero (b0 + b1 + b2 == 0): cuts 20 Hz by -35.6 dB, 50 Hz by -19.7 dB,
+// 62 Hz by -16.0 dB, 100 Hz by -8.3 dB, 125 Hz by -5.3 dB while keeping 300 Hz at
+// -0.30 dB and 500 Hz..3 kHz completely flat (<0.05 dB).
+#define HPF2_B0  16070430LL
+#define HPF2_B1 -32140860LL
+#define HPF2_B2  16070430LL
+#define HPF2_A1 -32111071LL
+#define HPF2_A2  15393432LL
+
 static inline int16_t prv_hpf_and_gain(MicaDspState *st, int16_t raw) {
-  int32_t x = raw;
+  int64_t x = raw;
   if (!st->dc_seeded) {
-    st->hpf_lp_q10 = x << 10;
+    // Zero-step DC steady-state seeding: for constant x, y = b0*x + z1 = 0
+    st->hpf_z1 = -HPF2_B0 * x;
+    st->hpf_z2 =  HPF2_B2 * x;
     st->dc_seeded = true;
-  } else {
-    st->hpf_lp_q10 += (((x << 10) - st->hpf_lp_q10) * 11) >> 8;
   }
-  int32_t clean = x - (st->hpf_lp_q10 >> 10);
-  return dsp_soft_gain(clean);
+  // Keep pole feedback in Q16 (1/65536 LSB) so low-fc biquad has zero quantization
+  // limit-cycle noise; max |a1 * y_q16| ≈ 6.9e16 << INT64_MAX (9.2e18).
+  int64_t y_q24 = HPF2_B0 * x + st->hpf_z1;
+  int64_t y_q16 = y_q24 >> 8;
+  st->hpf_z1 = HPF2_B1 * x - ((HPF2_A1 * y_q16) >> 16) + st->hpf_z2;
+  st->hpf_z2 = HPF2_B2 * x - ((HPF2_A2 * y_q16) >> 16);
+  int64_t clean = (y_q24 >= 0) ? ((y_q24 + (1LL << 23)) >> 24)
+                               : -(((-y_q24) + (1LL << 23)) >> 24);
+  if (clean > 32767) clean = 32767;
+  else if (clean < -32768) clean = -32768;
+  return dsp_soft_gain((int32_t)clean);
 }
 
 static uint8_t prv_update_voice_level(MicaDspState *st, int32_t mad) {
@@ -244,35 +260,6 @@ void dsp_warmup(MicaDspState *st, const int16_t *samples, size_t count) {
     int16_t c = prv_hpf_and_gain(st, samples[i]);
     (void)prv_lpf_step(st, c);
   }
-}
-
-size_t dsp_find_tail_cut(const MicaDspState *st,
-                         const int16_t *const *frames,
-                         const size_t *lens,
-                         size_t frame_count) {
-  if (!st || !frames || !lens || frame_count == 0) {
-    return frame_count;
-  }
-  MicaDspState probe = *st;
-  for (size_t f = 0; f < frame_count; ++f) {
-    const int16_t *samples = frames[f];
-    size_t count = lens[f];
-    if (!samples || count == 0) {
-      continue;
-    }
-    int32_t peak = 0;
-    for (size_t i = 0; i < count; ++i) {
-      int16_t c = prv_hpf_and_gain(&probe, samples[i]);
-      int32_t mag = (c < 0) ? -(int32_t)c : (int32_t)c;
-      if (mag > peak) {
-        peak = mag;
-      }
-    }
-    if (peak >= MICA_TAIL_TRANSIENT_THRESH) {
-      return f;
-    }
-  }
-  return frame_count;
 }
 
 static void prv_ensure_chunk_open(MicaDspState *st,

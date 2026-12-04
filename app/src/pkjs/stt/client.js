@@ -5,6 +5,10 @@ var i18n = require('../core/i18n');
 var http = require('../core/http');
 var forensic = require('./forensic');
 
+// Short neutral Simplified Chinese prompt to bias Whisper-family models (Groq/OpenAI/custom)
+// toward Simplified Chinese output without injecting hallucination-prone keywords.
+var DEFAULT_ZH_SIMPLIFIED_PROMPT = '以下是普通话的句子，请使用简体中文输出。';
+
 function utf8Bytes(str) {
     var out = [];
     for (var i = 0; i < str.length; i++) {
@@ -66,6 +70,21 @@ function resolveLanguage(sttCfg) {
     return i18n.primaryLanguage();
 }
 
+function resolvePrompt(sttCfg, lang) {
+    var userPrompt = String((sttCfg && sttCfg.prompt) || '').replace(/^\s+|\s+$/g, '');
+    // Whisper-compatible providers (Groq, OpenAI, custom) need a Simplified Chinese
+    // bias prompt when transcribing Chinese; combine cleanly with user hotwords.
+    // SiliconFlow SenseVoiceSmall only documents file+model (no Whisper prompt decoder),
+    // so only pass userPrompt there if explicitly provided.
+    if (sttCfg && sttCfg.transport === 'whisper' && sttCfg.provider !== 'siliconflow' && lang === 'zh') {
+        if (!userPrompt) {
+            return DEFAULT_ZH_SIMPLIFIED_PROMPT;
+        }
+        return (DEFAULT_ZH_SIMPLIFIED_PROMPT + ' ' + userPrompt).substring(0, 300);
+    }
+    return userPrompt.substring(0, 300);
+}
+
 function resolveWhisperUrl(baseUrl) {
     var clean = String(baseUrl || '').replace(/\/+$/, '');
     if (/\/audio\/transcriptions$/i.test(clean)) {
@@ -106,21 +125,23 @@ function parseGeminiText(rawText) {
  * Uploads clean WAV bytes to the active STT provider.
  * Policy:
  *   - Explicit `language` (unless user picked 'auto').
- *   - `prompt` is EMPTY by default (sent ONLY if user manually filled `stt_prompt`).
+ *   - For Whisper-family providers (Groq/OpenAI/custom) with `language=zh`, always
+ *     injects `DEFAULT_ZH_SIMPLIFIED_PROMPT` (combined with user hotwords if set).
  *   - `temperature = 0` to suppress stochastic hallucination.
  *   - Provider-tiered timeout (15s Groq/OpenAI, 28s SiliconFlow/custom, 20s Gemini) + 1 retry.
  */
 function transcribe(wavBytes, opts, callback) {
     var stt = config.resolveStt();
     var lang = resolveLanguage(stt);
-    var prompt = stt.prompt || '';
+    var prompt = resolvePrompt(stt, lang);
     var maxAttempts = (opts && opts.maxAttempts) || 2;
     var xhrOverride = opts && opts.XMLHttpRequest;
 
     if (stt.transport === 'gemini') {
         var gUrl = stt.baseUrl.replace(/\/+$/, '') + '/models/' + encodeURIComponent(stt.model) + ':generateContent';
-        var instr = lang
-            ? ('Transcribe this audio verbatim in ' + lang + '. Return only the spoken words without commentary.')
+        var langLabel = lang === 'zh' ? 'Simplified Chinese (zh)' : lang;
+        var instr = langLabel
+            ? ('Transcribe this audio verbatim in ' + langLabel + '. Return only the spoken words without commentary.')
             : 'Transcribe this audio verbatim. Return only the spoken words without commentary.';
         if (prompt) {
             instr += ' Domain hints: ' + prompt;
@@ -211,6 +232,8 @@ function transcribe(wavBytes, opts, callback) {
     });
 }
 
+exports.DEFAULT_ZH_SIMPLIFIED_PROMPT = DEFAULT_ZH_SIMPLIFIED_PROMPT;
 exports.resolveLanguage = resolveLanguage;
+exports.resolvePrompt = resolvePrompt;
 exports.buildMultipart = buildMultipart;
 exports.transcribe = transcribe;

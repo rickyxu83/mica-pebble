@@ -12,7 +12,6 @@
 #define MICA_VOICE_HDR_BYTES       6U
 #define MICA_VOICE_PAYLOAD_BYTES   320U
 #define MICA_VOICE_PACKET_BYTES    (MICA_VOICE_HDR_BYTES + MICA_VOICE_PAYLOAD_BYTES)
-#define MICA_TAIL_TRANSIENT_THRESH 23198  // -3 dBFS peak (32768 * 10^(-3/20))
 
 typedef enum {
   MicaCodecAdpcm8k = 0,
@@ -22,9 +21,10 @@ typedef enum {
 typedef struct {
   MicaVoiceCodec codec;
 
-  // 1st-order 111 Hz high-pass filter state (Q10 low-pass tracker)
+  // 2nd-order Butterworth 155 Hz high-pass filter state (Q24 Direct Form II Transposed)
   bool dc_seeded;
-  int32_t hpf_lp_q10;
+  int64_t hpf_z1;
+  int64_t hpf_z2;
 
   // 7-tap symmetric anti-aliasing LPF delay line (16 kHz)
   int16_t lpf_hist[6];
@@ -79,15 +79,6 @@ uint8_t dsp_process_16k(MicaDspState *st,
                         uint16_t *next_seq,
                         MicaChunkEmitFn on_chunk,
                         void *emit_ctx);
-
-// Inspects pending tail frames (last <=60 ms) prior to encoding without mutating `st`.
-// Returns the number of leading frames to keep (0..frame_count): if any frame's
-// post-HPF, post-preamp peak reaches >= MICA_TAIL_TRANSIENT_THRESH (-3 dBFS),
-// that frame and any subsequent ring-down frames are discarded.
-size_t dsp_find_tail_cut(const MicaDspState *st,
-                         const int16_t *const *frames,
-                         const size_t *lens,
-                         size_t frame_count);
 
 // Flushes any trailing odd nibble in ADPCM mode and seals the partial chunk.
 void dsp_flush_partial(MicaDspState *st,

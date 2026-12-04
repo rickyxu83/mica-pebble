@@ -159,7 +159,7 @@ module.exports = function() {
         setVis('llm_claude_key', llm === 'claude');
         setVis('llm_claude_model', llm === 'claude');
 
-        var sttProv = String(getVal('stt_provider', 'custom'));
+        var sttProv = String(getVal('stt_provider', 'siliconflow'));
         var showTools = !!getVal('show_tools', false);
         setVis('stt_base_url', sttProv === 'custom' || showTools);
         setVis('stt_model', sttProv === 'custom' || showTools);
@@ -179,7 +179,7 @@ module.exports = function() {
     function updateSttBanner() {
         var banner = clayConfig.getItemById('STT_STATUS_BANNER');
         if (!banner) return;
-        var sttProv = String(getVal('stt_provider', 'custom'));
+        var sttProv = String(getVal('stt_provider', 'siliconflow'));
         var sttKey = String(getVal('stt_api_key', '')).replace(/^\s+|\s+$/g, '');
         var sttUrl = String(getVal('stt_base_url', '')).replace(/^\s+|\s+$/g, '');
         var gemKey = String(getVal('llm_gemini_key', '')).replace(/^\s+|\s+$/g, '');

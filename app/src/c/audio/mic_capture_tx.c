@@ -16,8 +16,6 @@
 #define MIC_RING_MAX_SLOTS    75U
 #define MIC_RING_MIN_SLOTS    16U
 #define MIC_WARMUP_CALLBACKS  8U    // 8 * 20 ms = 160 ms MEMS PDM & 35 ms motor settle (proven on emery)
-#define MIC_TAIL_GUARD_SLOTS  3U    // 3 * 20 ms = 60 ms pre-encode tail buffer for button-click guard
-#define MIC_TAIL_FRAME_MAX    320U  // 20 ms @ 16 kHz per Pebble mic_capture callback
 #define MIC_RETRY_DELAY_MS    35U
 #define MIC_MAX_RETRIES       25U   // Bounded across BOTH sync and async send failures
 
@@ -54,12 +52,6 @@ typedef struct {
   uint8_t ring_count;
   uint8_t *tx_wire_buf; // Allocated only during capture/flush (zero idle BSS)
 
-  // 60 ms (3 x 20 ms) pre-encode tail FIFO for selective stop-button transient discard
-  int16_t *tail_pcm;    // MIC_TAIL_GUARD_SLOTS * MIC_TAIL_FRAME_MAX samples (1920 B, capture-only)
-  uint16_t tail_lens[MIC_TAIL_GUARD_SLOTS];
-  uint8_t tail_head;
-  uint8_t tail_count;
-
   AppTimer *tx_timer;
   MicaBusHandle outbox_handle;
   MicTxHandlers handlers;
@@ -89,12 +81,6 @@ static void prv_cleanup(void) {
     free(s_tx.tx_wire_buf);
     s_tx.tx_wire_buf = NULL;
   }
-  if (s_tx.tail_pcm) {
-    free(s_tx.tail_pcm);
-    s_tx.tail_pcm = NULL;
-  }
-  s_tx.tail_head = 0;
-  s_tx.tail_count = 0;
   s_tx.ring_cap = 0;
   s_tx.ring_head = 0;
   s_tx.ring_tail = 0;
@@ -165,18 +151,6 @@ static void prv_on_chunk_ready(const MicaVoiceChunk *chunk, void *ctx) {
   s_tx.ring_count++;
 }
 
-static void prv_encode_frame(const int16_t *samples, size_t sample_count, bool notify_level) {
-  uint8_t level = dsp_process_16k(&s_tx.dsp, samples, sample_count,
-      &s_tx.active, &s_tx.active_open, &s_tx.next_seq,
-      prv_on_chunk_ready, NULL);
-  if (s_tx.ring_cap == 0) {
-    return;
-  }
-  if (notify_level && s_tx.handlers.on_level) {
-    s_tx.handlers.on_level(level, s_tx.context);
-  }
-}
-
 static void prv_capture_data_cb(const int16_t *samples, size_t sample_count, void *context) {
   (void)context;
   if (!s_tx.capturing || s_tx.ring_cap == 0 || !samples || sample_count == 0) {
@@ -187,27 +161,15 @@ static void prv_capture_data_cb(const int16_t *samples, size_t sample_count, voi
     s_tx.warmup_left--;
     return;
   }
-  if (s_tx.tail_pcm && sample_count <= MIC_TAIL_FRAME_MAX) {
-    if (s_tx.tail_count >= MIC_TAIL_GUARD_SLOTS) {
-      const int16_t *oldest = s_tx.tail_pcm + ((size_t)s_tx.tail_head * MIC_TAIL_FRAME_MAX);
-      size_t oldest_len = s_tx.tail_lens[s_tx.tail_head];
-      s_tx.tail_head = (uint8_t)((s_tx.tail_head + 1U) % MIC_TAIL_GUARD_SLOTS);
-      s_tx.tail_count--;
-      prv_encode_frame(oldest, oldest_len, true);
-      if (!s_tx.capturing) {
-        return;
-      }
-    }
-    uint8_t dst_slot = (uint8_t)((s_tx.tail_head + s_tx.tail_count) % MIC_TAIL_GUARD_SLOTS);
-    memcpy(s_tx.tail_pcm + ((size_t)dst_slot * MIC_TAIL_FRAME_MAX),
-        samples, sample_count * sizeof(int16_t));
-    s_tx.tail_lens[dst_slot] = (uint16_t)sample_count;
-    s_tx.tail_count++;
-  } else {
-    prv_encode_frame(samples, sample_count, true);
-    if (!s_tx.capturing) {
-      return;
-    }
+  uint8_t level = dsp_process_16k(&s_tx.dsp, samples, sample_count,
+      &s_tx.active, &s_tx.active_open, &s_tx.next_seq,
+      prv_on_chunk_ready, NULL);
+  if (!s_tx.capturing) {
+    // Overflow abort may have fired inside prv_on_chunk_ready.
+    return;
+  }
+  if (s_tx.handlers.on_level) {
+    s_tx.handlers.on_level(level, s_tx.context);
   }
   if (!s_tx.tx_in_flight && (!s_tx.start_sent || s_tx.ring_count > 0)) {
     prv_try_send_next();
@@ -348,8 +310,6 @@ MicTxStatus mic_tx_start(uint32_t round_id,
     prv_cleanup();
     return MicTxErrNoMemory;
   }
-  // Best-effort 60 ms pre-encode tail buffer (~1.9 KB); if heap is tight, capture still works.
-  s_tx.tail_pcm = (int16_t *)malloc(MIC_TAIL_GUARD_SLOTS * MIC_TAIL_FRAME_MAX * sizeof(int16_t));
 
   for (uint8_t i = 0; i < MIC_RING_MAX_SLOTS; ++i) {
     MicaVoiceChunk *slot = (MicaVoiceChunk *)malloc(sizeof(MicaVoiceChunk));
@@ -397,32 +357,6 @@ void mic_tx_finish(void) {
   }
   s_tx.capturing = false;
   mic_capture_stop();
-
-  // Selectively discard stop-button mechanical shock (>= -3 dBFS) and its ring-down
-  // from the held last 60 ms BEFORE encoding finishes, preserving normal trailing consonants.
-  if (s_tx.tail_pcm && s_tx.tail_count > 0) {
-    const int16_t *frames[MIC_TAIL_GUARD_SLOTS];
-    size_t lens[MIC_TAIL_GUARD_SLOTS];
-    for (uint8_t i = 0; i < s_tx.tail_count; ++i) {
-      uint8_t idx = (uint8_t)((s_tx.tail_head + i) % MIC_TAIL_GUARD_SLOTS);
-      frames[i] = s_tx.tail_pcm + ((size_t)idx * MIC_TAIL_FRAME_MAX);
-      lens[i] = s_tx.tail_lens[idx];
-    }
-    size_t keep = dsp_find_tail_cut(&s_tx.dsp, frames, lens, s_tx.tail_count);
-    if (keep < s_tx.tail_count) {
-      MICA_LOG_I(MIC_TAG, "tail transient guard dropped %u/%u frames (<=60ms)",
-          (unsigned)(s_tx.tail_count - keep), (unsigned)s_tx.tail_count);
-    }
-    for (size_t i = 0; i < keep; ++i) {
-      prv_encode_frame(frames[i], lens[i], false);
-      if (s_tx.ring_cap == 0) {
-        return;
-      }
-    }
-    s_tx.tail_head = 0;
-    s_tx.tail_count = 0;
-  }
-
   dsp_flush_partial(&s_tx.dsp, &s_tx.active, &s_tx.active_open, prv_on_chunk_ready, NULL);
   if (s_tx.ring_cap == 0) {
     // Overflow abort fired during flush

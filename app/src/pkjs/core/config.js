@@ -18,7 +18,7 @@ var DEFAULTS = {
     llm_claude_key: '',
     llm_claude_base_url: '',
     llm_claude_model: presets.LLM_DEFAULTS.claude.model,
-    stt_provider: 'custom',
+    stt_provider: 'siliconflow',
     stt_api_key: '',
     stt_base_url: '',
     stt_model: '',
@@ -131,7 +131,7 @@ function resolveLlm() {
 
 function resolveStt() {
     var c = getAll();
-    var provider = trimStr(c.stt_provider).toLowerCase() || 'custom';
+    var provider = trimStr(c.stt_provider).toLowerCase() || 'siliconflow';
     var preset = presets.getSttService(provider);
     var baseUrl = provider === 'custom' ? trimStr(c.stt_base_url) : (trimStr(c.stt_base_url) || preset.baseUrl);
     var model = trimStr(c.stt_model) || preset.model;

@@ -152,10 +152,10 @@
         "messageKey": "stt_provider",
         "id": "stt_provider",
         "label": "STT 服务商",
-        "defaultValue": "custom",
+        "defaultValue": "siliconflow",
         "options": [
-          { "label": "硅基流动 SiliconFlow", "value": "siliconflow" },
-          { "label": "Groq（推荐，低延迟）", "value": "groq" },
+          { "label": "硅基流动 SiliconFlow（推荐）", "value": "siliconflow" },
+          { "label": "Groq（低延迟）", "value": "groq" },
           { "label": "OpenAI", "value": "openai" },
           { "label": "Google Gemini（可复用上方密钥）", "value": "gemini" },
           { "label": "自定义 Whisper 端点", "value": "custom" }

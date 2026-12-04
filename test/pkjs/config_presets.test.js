@@ -15,7 +15,9 @@ assert.strictEqual(Object.keys(presets.STT_SERVICES).length, 5);
 assert.strictEqual(presets.getSttService('groq').timeoutMs, 15000);
 assert.strictEqual(presets.getSttService('siliconflow').timeoutMs, 28000);
 
-// Default state: STT not ready, Chinese UI, AlwaysOn Amber backlight
+// Default state: SiliconFlow default STT preset (unconfigured key -> not ready), Chinese UI, AlwaysOn Amber backlight
+assert.strictEqual(config.resolveStt().provider, 'siliconflow');
+assert.strictEqual(config.resolveStt().model, 'FunAudioLLM/SenseVoiceSmall');
 assert.strictEqual(config.isSttReady(), false);
 var sync0 = config.buildWatchSyncPayload(false);
 assert.strictEqual(sync0.CFG_UI_LANG, 1);
