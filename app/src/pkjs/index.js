@@ -13,7 +13,8 @@ var location = require('./services/location');
 var timelineMirror = require('./services/timeline_mirror');
 var sttPipeline = require('./stt/pipeline');
 var forensic = require('./stt/forensic');
-var intentExecutor = require('./intents/executor');
+var intentRouter = require('./router/intent_router');
+var providers = require('./agent/providers');
 
 var clay = new Clay(clayConfig, customConfig, {
     autoHandleEvents: false,
@@ -22,6 +23,21 @@ var clay = new Clay(clayConfig, customConfig, {
 
 function syncWatchConfig(applyPreview) {
     transport.send(config.buildWatchSyncPayload(!!applyPreview));
+}
+
+function runSelfTest(reqId) {
+    var stt = config.resolveStt();
+    var sttLine = config.isSttReady()
+        ? ('STT: ' + stt.provider + ' (' + stt.model + ')')
+        : 'STT: System Dictation';
+    providers.ping({}, function(err, info) {
+        var llmLine = err
+            ? ('LLM FAIL: ' + info.provider + ' (' + (err.message || err.kind) + ')')
+            : ('LLM OK: ' + info.provider + ' ' + info.ms + 'ms');
+        var msg = { SYS_PING_RES: llmLine + '\n' + sttLine };
+        if (typeof reqId === 'number') msg.REQ_ID = reqId;
+        transport.send(msg);
+    });
 }
 
 function handleInbox(data) {
@@ -57,19 +73,16 @@ function handleInbox(data) {
         timelineMirror.deletePin(data.SCHED_ID);
         return;
     }
+    if (data.CARD_CLARIFY_ANS !== undefined) {
+        intentRouter.handleClarifyAnswer(data.CARD_CLARIFY_CTX || '', data.CARD_CLARIFY_ANS, data.CHAT_THREAD_ID || '', {});
+        return;
+    }
     if (data.CHAT_PROMPT !== undefined) {
-        var prompt = String(data.CHAT_PROMPT || '');
-        if (!intentExecutor.tryHandle(prompt, {})) {
-            intentExecutor.sendChatReply('AI 对话引擎将在 Phase 3 接入（已收到：' + prompt + '）');
-        }
+        intentRouter.handlePrompt(String(data.CHAT_PROMPT || ''), data.CHAT_THREAD_ID || '', {});
         return;
     }
     if (data.SYS_PING_REQ !== undefined) {
-        var res = { SYS_PING_RES: 'Mica v0.4 OK' };
-        if (typeof data.REQ_ID === 'number') {
-            res.REQ_ID = data.REQ_ID;
-        }
-        transport.send(res);
+        runSelfTest(data.REQ_ID);
     }
 }
 
@@ -90,10 +103,15 @@ function onWebviewClosed(e) {
         return;
     }
     try {
-        clay.getSettings(e.response, false);
+        var parsed = clay.getSettings(e.response, false);
+        if (parsed && parsed.clear_diag && parsed.clear_diag.value) {
+            diagnostics.clear();
+            config.update({ clear_diag: false });
+        }
     } catch (err) {
         diagnostics.record('cfg_err', String(err));
     }
+    location.update();
     transport.send({ SYS_CONFIG_STATE: 0 });
     syncWatchConfig(true);
 }
@@ -104,7 +122,7 @@ function boot() {
     location.update();
     transport.init();
     transport.onMessage(handleInbox);
-    diagnostics.record('app_start', 'v0.4.0-phase2 purged=' + purged);
+    diagnostics.record('app_start', 'v0.4.0 purged=' + purged);
     syncWatchConfig(false);
     console.log('Mica v0.4.0 PKJS ready (purged=' + purged + ')');
 }
