@@ -8,29 +8,17 @@
     "items": [
       {
         "type": "heading",
-        "defaultValue": "AI & STT"
+        "defaultValue": "语音识别（STT）"
       },
       {
         "type": "select",
         "messageKey": "ui_lang",
         "id": "ui_lang",
-        "label": "语言 / Language",
+        "label": "手表与设置页语言",
         "defaultValue": "1",
         "options": [
           { "label": "简体中文", "value": "1" },
           { "label": "English", "value": "0" }
-        ]
-      },
-      {
-        "type": "select",
-        "messageKey": "llm_provider",
-        "id": "llm_provider",
-        "label": "AI 服务商",
-        "defaultValue": "gemini",
-        "options": [
-          { "label": "Google Gemini", "value": "gemini" },
-          { "label": "OpenAI 兼容", "value": "openai" },
-          { "label": "Anthropic Claude", "value": "claude" }
         ]
       },
       {
@@ -51,8 +39,58 @@
         "type": "input",
         "messageKey": "stt_api_key",
         "id": "stt_api_key",
-        "label": "STT API Key",
+        "label": "STT API 密钥",
         "defaultValue": ""
+      },
+      {
+        "type": "input",
+        "messageKey": "stt_base_url",
+        "id": "stt_base_url",
+        "label": "STT 接口地址（留空用预设）",
+        "defaultValue": ""
+      },
+      {
+        "type": "input",
+        "messageKey": "stt_model",
+        "id": "stt_model",
+        "label": "STT 模型（留空用预设）",
+        "defaultValue": ""
+      },
+      {
+        "type": "select",
+        "messageKey": "stt_language",
+        "id": "stt_language",
+        "label": "转写语言",
+        "defaultValue": "ui",
+        "options": [
+          { "label": "跟随界面语言", "value": "ui" },
+          { "label": "自动检测", "value": "auto" },
+          { "label": "中文 (zh)", "value": "zh" },
+          { "label": "English (en)", "value": "en" }
+        ]
+      },
+      {
+        "type": "input",
+        "messageKey": "stt_prompt",
+        "id": "stt_prompt",
+        "label": "自定义热词（默认留空，减少幻觉）",
+        "defaultValue": ""
+      },
+      {
+        "type": "toggle",
+        "messageKey": "stt_codec_ulaw",
+        "id": "stt_codec_ulaw",
+        "label": "实验高清编码（8kHz u-law，8 KB/s）",
+        "defaultValue": false
+      }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      {
+        "type": "heading",
+        "defaultValue": "手表背光与交互"
       },
       {
         "type": "select",
@@ -81,6 +119,67 @@
           { "label": "蓝色", "value": "6" },
           { "label": "紫色", "value": "7" }
         ]
+      },
+      {
+        "type": "select",
+        "messageKey": "idle_exit_sec",
+        "id": "idle_exit_sec",
+        "label": "待机自动返回表盘",
+        "defaultValue": "30",
+        "options": [
+          { "label": "30 秒（默认）", "value": "30" },
+          { "label": "1 分钟", "value": "60" },
+          { "label": "20 秒", "value": "20" },
+          { "label": "15 秒", "value": "15" },
+          { "label": "关闭", "value": "0" }
+        ]
+      },
+      {
+        "type": "toggle",
+        "messageKey": "quiet_listen",
+        "id": "quiet_listen",
+        "label": "听写时自动勿扰",
+        "defaultValue": true
+      }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      {
+        "type": "heading",
+        "defaultValue": "录音取证与诊断"
+      },
+      {
+        "type": "toggle",
+        "messageKey": "forensic_enabled",
+        "id": "forensic_enabled",
+        "label": "录音取证模式（内存保留最近 3 条 WAV）",
+        "defaultValue": false
+      },
+      {
+        "type": "input",
+        "messageKey": "forensic_upload_url",
+        "id": "forensic_upload_url",
+        "label": "可选局域网取证接收地址",
+        "defaultValue": ""
+      },
+      {
+        "type": "toggle",
+        "messageKey": "diag_enabled",
+        "id": "diag_enabled",
+        "label": "诊断日志",
+        "defaultValue": false
+      },
+      {
+        "type": "text",
+        "id": "FORENSIC_VIEWER",
+        "defaultValue": "开启「录音取证模式」并录音后，重新打开设置页即可在此直接试听或下载真实 WAV。"
+      },
+      {
+        "type": "text",
+        "id": "DIAG_VIEWER",
+        "defaultValue": ""
       }
     ]
   },

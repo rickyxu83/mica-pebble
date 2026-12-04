@@ -2,12 +2,17 @@
 
 var Clay = require('@rebble/clay');
 var clayConfig = require('./config.json');
+var customConfig = require('./custom_config');
+var protocol = require('./core/protocol');
 var store = require('./core/store');
 var config = require('./core/config');
 var diagnostics = require('./core/diagnostics');
 var transport = require('./core/transport');
+var quiet = require('./services/quiet');
+var sttPipeline = require('./stt/pipeline');
+var forensic = require('./stt/forensic');
 
-var clay = new Clay(clayConfig, null, {
+var clay = new Clay(clayConfig, customConfig, {
     autoHandleEvents: false,
     userData: {}
 });
@@ -17,15 +22,34 @@ function syncWatchConfig(applyPreview) {
 }
 
 function handleInbox(data) {
+    if (sttPipeline.handleMessage(data)) {
+        return;
+    }
     if (data.SYS_READY !== undefined) {
         diagnostics.record('sys', 'watch_ready');
         syncWatchConfig(false);
         return;
     }
-    if (data.SYS_PING_REQ !== undefined) {
-        var res = {
-            SYS_PING_RES: 'Phase 0 OK'
+    if (data.SYS_QUIET_REQ !== undefined) {
+        var req = data.SYS_QUIET_REQ;
+        if (req === protocol.QUIET_REQ.STOP) {
+            quiet.stop();
+            return;
+        }
+        var sendAck = function() {
+            var sync = config.buildWatchSyncPayload(false);
+            sync.SYS_QUIET_ACK = 1;
+            transport.send(sync);
         };
+        if (req === protocol.QUIET_REQ.START) {
+            quiet.start(sendAck);
+        } else {
+            sendAck();
+        }
+        return;
+    }
+    if (data.SYS_PING_REQ !== undefined) {
+        var res = { SYS_PING_RES: 'Mica v0.4 OK' };
         if (typeof data.REQ_ID === 'number') {
             res.REQ_ID = data.REQ_ID;
         }
@@ -35,34 +59,35 @@ function handleInbox(data) {
 
 function onShowConfiguration() {
     clay.meta.userData = {
-        diagnosticsReport: diagnostics.formatReport(4500)
+        diagnosticsReport: diagnostics.formatReport(4500),
+        forensic: forensic.getClayPayload()
     };
     Pebble.openURL(clay.generateUrl());
     setTimeout(function() {
-        transport.send({SYS_CONFIG_STATE: 1});
+        transport.send({ SYS_CONFIG_STATE: 1 });
     }, 100);
 }
 
 function onWebviewClosed(e) {
     if (!e || !e.response) {
-        transport.send({SYS_CONFIG_STATE: 0});
+        transport.send({ SYS_CONFIG_STATE: 0 });
         return;
     }
     try {
-        // Parse and persist flat settings locally; secrets never cross BLE.
         clay.getSettings(e.response, false);
     } catch (err) {
         diagnostics.record('cfg_err', String(err));
     }
-    transport.send({SYS_CONFIG_STATE: 0});
+    transport.send({ SYS_CONFIG_STATE: 0 });
     syncWatchConfig(true);
 }
 
 function boot() {
     var purged = store.purgeLegacyIfNeeded();
+    quiet.stop();
     transport.init();
     transport.onMessage(handleInbox);
-    diagnostics.record('app_start', 'v0.4.0 purged=' + purged);
+    diagnostics.record('app_start', 'v0.4.0-phase1 purged=' + purged);
     syncWatchConfig(false);
     console.log('Mica v0.4.0 PKJS ready (purged=' + purged + ')');
 }
