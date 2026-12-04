@@ -4,6 +4,7 @@ Mica v0.4.0 LAN WAV Forensic Receiver (zero external dependencies).
 Usage:
   python3 scripts/forensic_receiver.py --port 8787 --out ./forensic_wavs
 Configure `http://<YOUR_PC_LAN_IP>:8787/mica-wav` in Mica Clay Settings.
+Supports both automatic PKJS POST uploads and on-demand Clay WebView uploads (CORS enabled).
 """
 import argparse
 import base64
@@ -15,6 +16,32 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 def make_handler(out_dir):
     class Handler(BaseHTTPRequestHandler):
+        def _send_cors(self):
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Mica-Meta")
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self._send_cors()
+            self.end_headers()
+
+        def do_GET(self):
+            files = []
+            if os.path.isdir(out_dir):
+                files = sorted(f for f in os.listdir(out_dir) if f.endswith(".wav"))
+            payload = json.dumps({
+                "ok": True,
+                "service": "mica-forensic",
+                "savedWavCount": len(files),
+                "files": files[-20:]
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self._send_cors()
+            self.end_headers()
+            self.wfile.write(payload)
+
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(length) if length > 0 else b""
@@ -42,13 +69,17 @@ def make_handler(out_dir):
                 f"[SAVED] {wav_path} ({len(body)}B) "
                 f"codec={meta.get('codec')} wavMs={meta.get('wavMs')} "
                 f"ratio={meta.get('ratio')} miss={len(meta.get('missingSeqs', []))} "
-                f"rms={meta.get('rmsDb')}dB peak={meta.get('peak')} clip={meta.get('clippedSamples')}"
+                f"rms={meta.get('rmsDb')}dB peak={meta.get('peak')} "
+                f"clip={meta.get('clippedSamples')} snr={meta.get('snrDb')}dB "
+                f"sp={meta.get('speechPct')}%",
+                flush=True,
             )
+            resp = json.dumps({"ok": True, "file": os.path.basename(wav_path), "bytes": len(body)}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_cors()
             self.end_headers()
-            self.wfile.write(b'{"ok":true}')
+            self.wfile.write(resp)
 
         def log_message(self, fmt, *args):
             pass
@@ -63,7 +94,7 @@ def main():
     ap.add_argument("--out", default="./forensic_wavs")
     args = ap.parse_args()
     srv = HTTPServer((args.host, args.port), make_handler(args.out))
-    print(f"Mica forensic WAV receiver listening on http://{args.host}:{args.port}/mica-wav -> {args.out}")
+    print(f"Mica forensic WAV receiver listening on http://{args.host}:{args.port}/mica-wav -> {args.out}", flush=True)
     srv.serve_forever()
 
 

@@ -42,6 +42,11 @@ function runSelfTest(reqId) {
 }
 
 function handleInbox(data) {
+    if (data.VOICE_START !== undefined && config.get('quiet_listen', true)) {
+        quiet.start();
+    } else if (data.VOICE_END !== undefined || data.VOICE_CANCEL !== undefined) {
+        quiet.stop();
+    }
     if (sttPipeline.handleMessage(data)) {
         return;
     }
@@ -89,7 +94,7 @@ function handleInbox(data) {
 
 function onShowConfiguration() {
     clay.meta.userData = {
-        diagnosticsReport: diagnostics.formatReport(4500),
+        diagnosticsReport: diagnostics.formatReport(8000),
         forensic: forensic.getClayPayload(),
         presets: {
             openai: presets.OPENAI_SERVICES,

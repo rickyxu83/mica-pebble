@@ -15,7 +15,7 @@
 // minimum 16 slots (~5.3 KB = 1.28 s ADPCM) so Turn 2+ works even under heavy heap use.
 #define MIC_RING_MAX_SLOTS    75U
 #define MIC_RING_MIN_SLOTS    16U
-#define MIC_WARMUP_CALLBACKS  4U    // 4 * 20 ms = 80 ms PDM settle after haptic delay
+#define MIC_WARMUP_CALLBACKS  8U    // 8 * 20 ms = 160 ms MEMS PDM & 35 ms motor settle (proven on emery)
 #define MIC_RETRY_DELAY_MS    35U
 #define MIC_MAX_RETRIES       25U   // Bounded across BOTH sync and async send failures
 

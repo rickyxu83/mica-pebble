@@ -28,9 +28,7 @@ typedef struct {
   // 7-tap symmetric anti-aliasing LPF delay line (16 kHz)
   int16_t lpf_hist[6];
 
-  // 364 Hz HPF + adaptive voice-only VU tracker (16 kHz)
-  int32_t hpf_prev_x;
-  int32_t hpf_prev_y;
+  // Adaptive voice-band VU tracker (measured on anti-aliased 60-3400 Hz signal)
   int32_t hp_floor;
   int32_t hp_ceil;
 

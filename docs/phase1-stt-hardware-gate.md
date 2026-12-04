@@ -48,3 +48,24 @@
 - **2026-12-04 23:12（jian 实测进行中）**：
   - 现象：识别仍不太行；录音时观察 S-Meter 电平表，**持续说话时电平变化不明显，但敲键盘的声音电平反应很明显（瞬态尖峰强、持续人声弱）**。
   - 待取证 WAV 到齐后重点核查：① 人声段 RMS / 峰值比与频谱分布；② VU 364 Hz 高通与包络对持续人声（100–350 Hz 基频）vs 键盘瞬态尖峰（1–6 kHz）的响应差异；③ `dsp_soft_gain` 当前 `+6 dB` 增益级是否偏低导致手腕距离人声信噪比不足。
+
+
+---
+
+## RC2 修复包（`build/mica-v0.4.0-rc2.pbw` — 等真机 12 条门禁复测）
+
+### Phase 1 门禁失败根因与修复项
+1. **增益级回归对齐 v0.3.16（`+6 dB` → `+12 dB` + 软限幅）**：`app/src/c/audio/dsp_codec.c` 将 `dsp_soft_gain` 恢复为 `<< 2`（`+12 dB`），并在 `20000..32000` 区间加平滑软膝限幅，解决轻声手腕语音落入 IMA-ADPCM 量化底噪导致近乎无声的问题，同时避免近讲爆音削波。
+2. **MEMS 预热消隐恢复 `160 ms`（8 回调）**：`app/src/c/audio/mic_capture_tx.c` 将 `MIC_WARMUP_CALLBACKS` 从 `4`（80 ms）恢复为 `8`（160 ms），彻底吃掉 `35 ms` 震动余振与 emery MEMS PDM 上电直流脉冲（消除 Phase 1 中 `r=1`/`r=2` 的 `peak=29969..31519` 假尖峰）。
+3. **消除开麦前置 BLE 阻塞与冗余定时器**：`app/src/c/service/voice_engine.c` 去掉额外 `45 ms` 震动定时器，且只要 `settings_is_stt_ready()` 为真，主页长按与对话页录音均 **0 ms 立即开麦**（不再卡 `200–1200 ms` 等 `SYS_QUIET_REQ` 往返；PKJS 在收到 `VOICE_START`/`VOICE_END` 时后台异步开关勿扰）。
+4. **S-Meter 电平表重调（诚实耦合 + 抗键盘误触发）**：移除 364 Hz 高通，直接对进入编码器的 60–3400 Hz 抗混叠语音频段测电平并加 `LEVEL_SPIKE_CAP` 峰值限幅；宿主测试实测 `6.5 kHz` 键盘敲击仅 `22/255`，轻声 `300 Hz` 持续人声达 `255/255`。
+5. **取证 WAV 与诊断日志真机可用修复（4 条导出通路）**：
+   - `app/src/pkjs/stt/forensic.js` 将最近一条 WAV（`<= 128 KB`，约 8 秒）与最近 3 轮元数据持久化到 `localStorage`（`mica.forensic.latest`/`history`），解决打开设置页时 PKJS 重启丢 WAV 问题；`stt_forensic` 日志新增 `snr=` 与 `sp=`（有效人声帧占比）。
+   - `app/src/pkjs/custom_config.js` 改用 Clay 官方 `item.set(html)`，并在有取证/日志数据时自动展开面板（无需先点开高级开关）。
+   - **4 条真机取证出口**：① **▶ 播放 WAV**（Blob URL `<audio>` + WebAudio `decodeAudioData` 兜底）；② **分享 / 保存 WAV**（优先调起手机原生 `navigator.share` 分享面板保存到文件/转发，回退 Blob 下载）；③ **复制 WAV Base64**（+ 展开可选文本框，100% 不受 WebView 下载拦截限制）；④ **上传到局域网**（支持录音后自动上报 + 设置页内一键补传；`scripts/forensic_receiver.py` 已补全 CORS `OPTIONS` 与 `GET` 探活）。
+   - **诊断日志不再卡截图**：改为只读可选 `<textarea>` + **一键复制全部日志** + **分享 / 导出日志**（容量提升至 8000 字符，完整容纳 12 条门禁日志）。
+
+### 复测步骤
+1. 安装 `build/mica-v0.4.0-rc2.pbw` 到真机 emery。
+2. 在手机设置页开启 **录音取证模式** 与 **诊断日志**（可选：电脑端运行 `python3 scripts/forensic_receiver.py --port 8787 --out ./forensic_wavs` 并在设置页填入 `http://<电脑局域网IP>:8787/mica-wav`），点击保存。
+3. 仍按上方 **A/B/C 三组共 12 条语料** 逐条实测：重点观察说话时 S-Meter 电平响应、12 条识别准确率，以及设置页中 WAV 播放/分享/复制/局域网上传与日志一键复制是否均正常。

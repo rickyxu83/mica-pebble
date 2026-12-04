@@ -144,11 +144,20 @@ function createAssembler(roundId, codecTag, startedAtMs) {
                 ? Number((20 * Math.log(Math.sqrt(sumSq / totalSamples) / 32768.0) / Math.LN10).toFixed(1))
                 : -96.0;
             var snrDb = 0;
-            if (chunkRmsDb.length >= 2) {
+            var speechPct = 0;
+            if (chunkRmsDb.length >= 1) {
                 var sorted = chunkRmsDb.slice().sort(function(a, b) { return a - b; });
                 var floorDb = sorted[Math.floor(sorted.length * 0.15)];
                 var ceilDb = sorted[sorted.length - 1];
-                snrDb = Number(Math.max(0, ceilDb - floorDb).toFixed(1));
+                if (chunkRmsDb.length >= 2) {
+                    snrDb = Number(Math.max(0, ceilDb - floorDb).toFixed(1));
+                }
+                var speechThresh = Math.max(-42.0, floorDb + 6.0);
+                var activeChunks = 0;
+                for (var ci = 0; ci < chunkRmsDb.length; ci++) {
+                    if (chunkRmsDb[ci] >= speechThresh) activeChunks++;
+                }
+                speechPct = Math.round((activeChunks * 100) / Math.max(1, totalSlots));
             }
 
             var totalMissing = missingSeqs.length + (watchDropped || 0);
@@ -173,7 +182,8 @@ function createAssembler(roundId, codecTag, startedAtMs) {
                 rmsDb: rmsDb,
                 peak: peak,
                 clippedSamples: clippedSamples,
-                snrDb: snrDb
+                snrDb: snrDb,
+                speechPct: speechPct
             };
 
             var rejectReason = null;

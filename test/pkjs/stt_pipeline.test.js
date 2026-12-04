@@ -10,7 +10,12 @@ var assemblerMod = require('../../app/src/pkjs/stt/assembler');
 var forensic = require('../../app/src/pkjs/stt/forensic');
 var sttPipeline = require('../../app/src/pkjs/stt/pipeline');
 
-delete global.localStorage;
+var memStorage = {};
+global.localStorage = {
+    getItem: function(k) { return Object.prototype.hasOwnProperty.call(memStorage, k) ? memStorage[k] : null; },
+    setItem: function(k, v) { memStorage[k] = String(v); },
+    removeItem: function(k) { delete memStorage[k]; }
+};
 store._resetRamForTest();
 
 function makeUlawPacket(seq, sampleCount, valByte) {
@@ -128,7 +133,19 @@ setTimeout(function() {
     assert.strictEqual(fp.count, 1);
     assert.strictEqual(fp.latest.meta.round, 7);
     assert.strictEqual(fp.latest.meta.transcript, '测试测试');
+    assert.strictEqual(typeof fp.latest.meta.speechPct, 'number');
     assert.ok(fp.latest.wavBase64.length > 100);
     assert.ok(uploadedUrls.some(function(u) { return u.indexOf('8787/mica-wav') >= 0; }));
+
+    // Simulate iOS Pebble App restarting PKJS when user opens Settings:
+    // RAM wiped, forensic.getClayPayload() must transparently reload latest WAV + transcript from localStorage!
+    var savedB64 = fp.latest.wavBase64;
+    forensic._resetRamForTest();
+    store._resetRamForTest();
+    var reloaded = forensic.getClayPayload();
+    assert.strictEqual(reloaded.count, 1);
+    assert.strictEqual(reloaded.latest.meta.round, 7);
+    assert.strictEqual(reloaded.latest.meta.transcript, '测试测试');
+    assert.strictEqual(reloaded.latest.wavBase64, savedB64, 'WAV must survive PKJS restart');
     console.log('stt_pipeline.test.js passed');
 }, 60);

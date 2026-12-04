@@ -121,21 +121,62 @@ static void test_anti_aliasing_lpf_and_adpcm_snr(void) {
     }
   }
   hf_out_rms = sqrt(hf_out_rms / (hf_n - 40));
-  double in_rms = 10000.0 / sqrt(2.0); // after +6 dB
+  double in_rms = 20000.0 / sqrt(2.0); // after +12 dB (4x)
   double atten_db = 20.0 * log10(in_rms / (hf_out_rms + 1.0));
   printf("  7-tap LPF 6.5kHz attenuation = %.1f dB\n", atten_db);
   assert(atten_db >= 14.0);
 }
 
 static void test_soft_limiter_no_hard_clip(void) {
-  // Normal level: exact 2x (+6 dB)
-  assert(dsp_soft_gain(5000) == 10000);
-  assert(dsp_soft_gain(-5000) == -10000);
+  // Normal soft-speech level: exact 4x (+12 dB, matching proven v0.3.16 gain)
+  assert(dsp_soft_gain(5000) == 20000);
+  assert(dsp_soft_gain(-5000) == -20000);
+  assert(dsp_soft_gain(250) == 1000);
   // Loud close-talk sample: compressed cleanly below 32767 (zero hard clipping!)
-  int16_t loud = dsp_soft_gain(20000);
-  assert(loud > 24000 && loud < 32500);
+  int16_t loud = dsp_soft_gain(10000);
+  assert(loud > 24000 && loud < 31000);
   int16_t max_in = dsp_soft_gain(32767);
-  assert(max_in > 29000);
+  assert(max_in > 29000 && max_in < 32500);
+}
+
+static void test_vu_soft_voice_vs_keyboard_click(void) {
+  MicaDspState st;
+  dsp_init(&st, MicaCodecAdpcm8k);
+  MicaVoiceChunk active;
+  bool open = false;
+  uint16_t seq = 0;
+  CapturedPackets cap;
+  memset(&cap, 0, sizeof(cap));
+
+  int16_t frame[320];
+  // 1) Quiet room ambient noise (raw amp 15 -> boosted 60) -> VU must stay 0
+  for (int f = 0; f < 5; ++f) {
+    for (int i = 0; i < 320; ++i) {
+      frame[i] = (int16_t)((i & 1) ? 15 : -15);
+    }
+    uint8_t vu = dsp_process_16k(&st, frame, 320, &active, &open, &seq, on_chunk, &cap);
+    assert(vu == 0);
+  }
+
+  // 2) Single sharp 6.5 kHz keyboard click (raw amp 6000) -> suppressed by LPF & spike cap
+  for (int i = 0; i < 320; ++i) {
+    double t = (double)i / SAMPLE_RATE_IN;
+    frame[i] = (i < 64) ? (int16_t)(6000.0 * sin(2.0 * 3.141592653589793 * 6500.0 * t)) : 0;
+  }
+  uint8_t vu_click = dsp_process_16k(&st, frame, 320, &active, &open, &seq, on_chunk, &cap);
+
+  // 3) Soft continuous wrist speech (300 Hz, raw amp 220 -> boosted 880) -> strong honest VU!
+  uint8_t vu_voice = 0;
+  for (int f = 0; f < 6; ++f) {
+    for (int i = 0; i < 320; ++i) {
+      double t = (double)(f * 320 + i) / SAMPLE_RATE_IN;
+      frame[i] = (int16_t)(220.0 * sin(2.0 * 3.141592653589793 * 300.0 * t));
+    }
+    vu_voice = dsp_process_16k(&st, frame, 320, &active, &open, &seq, on_chunk, &cap);
+  }
+  printf("  VU check: 6.5kHz click=%u, soft 300Hz voice=%u\n", vu_click, vu_voice);
+  assert(vu_voice >= 140);
+  assert(vu_voice > vu_click + 60);
 }
 
 static void test_ulaw_roundtrip(void) {
@@ -153,6 +194,7 @@ int main(void) {
   test_soft_limiter_no_hard_clip();
   test_ulaw_roundtrip();
   test_anti_aliasing_lpf_and_adpcm_snr();
-  printf("C host DSP/codec tests passed (LPF + ADPCM SNR + u-law + CRC8 + soft-limiter)\n");
+  test_vu_soft_voice_vs_keyboard_click();
+  printf("C host DSP/codec tests passed (LPF + ADPCM SNR + u-law + CRC8 + soft-limiter + VU)\n");
   return 0;
 }

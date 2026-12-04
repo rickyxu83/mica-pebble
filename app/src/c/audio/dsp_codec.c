@@ -2,14 +2,16 @@
 
 #include <string.h>
 
-// 364 Hz high-pass voice-only level meter constants
-#define HPF_ALPHA_Q8       224  // 224/256 = 0.875 -> fc ~364 Hz @ 16 kHz
-#define LEVEL_SILENCE_MAD  12
-#define LEVEL_INIT_FLOOR   24
-#define LEVEL_MIN_FLOOR    10
+// Honest voice-band VU tracker constants (measured on anti-aliased 60-3400 Hz
+// signal after +12 dB preamp; tuned so soft wrist speech moves S-Meter clearly
+// while room noise stays at 0 and keyboard clicks cannot hijack ceiling).
+#define LEVEL_SILENCE_MAD  24
+#define LEVEL_INIT_FLOOR   64
+#define LEVEL_MIN_FLOOR    24
 #define LEVEL_MAX_FLOOR    600
-#define LEVEL_MIN_SPAN     140
-#define LEVEL_MAX_CEIL     3600
+#define LEVEL_MIN_SPAN     380
+#define LEVEL_MAX_CEIL     4800
+#define LEVEL_SPIKE_CAP    3200  // Prevents single transient spike from hijacking ceiling
 
 // 7-tap linear-phase anti-aliasing LPF @ 16 kHz (fc ~3.2 kHz, sum = 128):
 //   h = [-7, 0, 38, 66, 38, 0, -7] / 128
@@ -82,16 +84,17 @@ uint8_t dsp_crc8(const uint8_t *data, size_t len) {
   return crc;
 }
 
-// Gentle +6 dB (2x) gain with soft-knee limiter above 24000 so normal wrist speech
-// is lifted cleanly above noise floor while loud close-talk syllables never hard-clip.
+// +12 dB (4x) preamp matching proven v0.3.16 speech level, paired with a smooth
+// soft-knee limiter above 20000 so soft wrist speech sits cleanly above IMA-ADPCM's
+// step floor while loud close-talk syllables or button thumps never hard-clip.
 int16_t dsp_soft_gain(int32_t clean_sample) {
-  int32_t boosted = clean_sample << 1; // +6 dB
+  int32_t boosted = clean_sample << 2; // +12 dB (x4)
   int32_t sign = (boosted < 0) ? -1 : 1;
   int32_t mag = (boosted < 0) ? -boosted : boosted;
-  if (mag > 24000) {
-    // Soft compression: 24000..65536 maps smoothly into 24000..32400
-    int32_t excess = mag - 24000;
-    int32_t compressed = 24000 + (excess * 8400) / (excess + 12000);
+  if (mag > 20000) {
+    // Soft compression: 20000..131072 maps smoothly into 20000..32000
+    int32_t excess = mag - 20000;
+    int32_t compressed = 20000 + (excess * 12000) / (excess + 16000);
     if (compressed > 32767) {
       compressed = 32767;
     }
@@ -189,13 +192,13 @@ static uint8_t prv_update_voice_level(MicaDspState *st, int32_t mad) {
   }
   if (mad < st->hp_floor) {
     st->hp_floor -= (st->hp_floor - mad) >> 2;
-  } else if (mad < st->hp_floor + 30) {
+  } else if (mad < st->hp_floor + 80) {
     st->hp_floor += 1;
   }
   if (st->hp_floor < LEVEL_MIN_FLOOR) st->hp_floor = LEVEL_MIN_FLOOR;
   else if (st->hp_floor > LEVEL_MAX_FLOOR) st->hp_floor = LEVEL_MAX_FLOOR;
 
-  int32_t gate = st->hp_floor + (st->hp_floor >> 2) + 12;
+  int32_t gate = st->hp_floor + (st->hp_floor >> 2) + 24;
   int32_t min_ceil = gate + LEVEL_MIN_SPAN;
   if (mad <= gate) {
     if (st->hp_ceil > min_ceil) {
@@ -206,13 +209,14 @@ static uint8_t prv_update_voice_level(MicaDspState *st, int32_t mad) {
   if (st->hp_ceil < min_ceil) {
     st->hp_ceil = min_ceil;
   }
-  if (mad > st->hp_ceil) {
-    int32_t inc = (mad - st->hp_ceil) >> 3;
+  int32_t clamped_mad = (mad > LEVEL_SPIKE_CAP) ? LEVEL_SPIKE_CAP : mad;
+  if (clamped_mad > st->hp_ceil) {
+    int32_t inc = (clamped_mad - st->hp_ceil) >> 3;
     if (inc > (st->hp_ceil >> 3)) inc = st->hp_ceil >> 3;
     st->hp_ceil += (inc > 0 ? inc : 1);
     if (st->hp_ceil > LEVEL_MAX_CEIL) st->hp_ceil = LEVEL_MAX_CEIL;
   } else {
-    int32_t dec = (st->hp_ceil - min_ceil) >> 6;
+    int32_t dec = (st->hp_ceil - min_ceil) >> 5;
     if (dec > 0) st->hp_ceil -= dec;
   }
 
@@ -233,17 +237,10 @@ void dsp_warmup(MicaDspState *st, const int16_t *samples, size_t count) {
   if (!st || !samples) {
     return;
   }
-  int32_t prev_x = st->hpf_prev_x;
-  int32_t prev_y = st->hpf_prev_y;
   for (size_t i = 0; i < count; ++i) {
     int16_t c = prv_dc_block_and_gain(st, samples[i]);
     (void)prv_lpf_step(st, c);
-    int32_t y = (HPF_ALPHA_Q8 * (prev_y + (int32_t)c - prev_x)) >> 8;
-    prev_x = c;
-    prev_y = y;
   }
-  st->hpf_prev_x = prev_x;
-  st->hpf_prev_y = prev_y;
 }
 
 static void prv_ensure_chunk_open(MicaDspState *st,
@@ -271,17 +268,11 @@ uint8_t dsp_process_16k(MicaDspState *st,
   if (!st || !samples || count == 0 || !active || !active_open || !next_seq) {
     return 0;
   }
-  int32_t prev_x = st->hpf_prev_x;
-  int32_t prev_y = st->hpf_prev_y;
   uint32_t abs_sum = 0;
+  size_t decim_count = 0;
 
   for (size_t i = 0; i < count; ++i) {
     int16_t c = prv_dc_block_and_gain(st, samples[i]);
-    int32_t y = (HPF_ALPHA_Q8 * (prev_y + (int32_t)c - prev_x)) >> 8;
-    prev_x = c;
-    prev_y = y;
-    abs_sum += (uint32_t)(y < 0 ? -y : y);
-
     int16_t filtered = (int16_t)prv_lpf_step(st, c);
 
     // 2:1 decimation: take every 2nd anti-aliased sample -> 8 kHz
@@ -289,6 +280,11 @@ uint8_t dsp_process_16k(MicaDspState *st,
     if (st->decim_phase != 0) {
       continue;
     }
+
+    // Measure VU directly on the exact 60-3400 Hz voice-band signal entering the codec
+    // (100% honest coupling; LPF suppresses sharp >3.5 kHz keyboard clicks).
+    abs_sum += (uint32_t)(filtered < 0 ? -(int32_t)filtered : (int32_t)filtered);
+    decim_count++;
 
     if (st->codec == MicaCodecUlaw8k) {
       prv_ensure_chunk_open(st, active, active_open, next_seq);
@@ -318,9 +314,10 @@ uint8_t dsp_process_16k(MicaDspState *st,
     }
   }
 
-  st->hpf_prev_x = prev_x;
-  st->hpf_prev_y = prev_y;
-  return prv_update_voice_level(st, (int32_t)(abs_sum / count));
+  if (decim_count == 0) {
+    return 0;
+  }
+  return prv_update_voice_level(st, (int32_t)(abs_sum / decim_count));
 }
 
 void dsp_flush_partial(MicaDspState *st,

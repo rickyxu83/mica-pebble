@@ -13,7 +13,6 @@
 #define VOICE_TAG "VOICE"
 
 #define VOICE_PROBE_TIMEOUT_MS     1200U
-#define VOICE_HAPTIC_SETTLE_MS     45U   // Let 35 ms PTT pulse ring down before mic opens
 #define VOICE_MAX_DURATION_SEC     15U
 #define VOICE_STT_TIMEOUT_MS       35000U
 #define VOICE_LEVEL_TICK_MS        85U
@@ -42,7 +41,6 @@ static uint8_t s_ui_shade = 0;
 static uint64_t s_level_rx_ms = 0;
 
 static AppTimer *s_probe_timer = NULL;
-static AppTimer *s_haptic_timer = NULL;
 static AppTimer *s_sec_timer = NULL;
 static AppTimer *s_level_timer = NULL;
 static AppTimer *s_stt_timer = NULL;
@@ -56,7 +54,6 @@ static uint64_t prv_now_ms(void) {
 
 static void prv_cancel_all_timers(void) {
   if (s_probe_timer)  { app_timer_cancel(s_probe_timer);  s_probe_timer = NULL; }
-  if (s_haptic_timer) { app_timer_cancel(s_haptic_timer); s_haptic_timer = NULL; }
   if (s_sec_timer)    { app_timer_cancel(s_sec_timer);    s_sec_timer = NULL; }
   if (s_level_timer)  { app_timer_cancel(s_level_timer);  s_level_timer = NULL; }
   if (s_stt_timer)    { app_timer_cancel(s_stt_timer);    s_stt_timer = NULL; }
@@ -228,12 +225,7 @@ static void prv_mic_flushed_cb(bool ok, uint16_t chunks_sent, uint16_t dropped, 
   }
 }
 
-static void prv_open_mic_after_haptic_cb(void *context) {
-  (void)context;
-  s_haptic_timer = NULL;
-  if (s_state != VoiceStateProbing && s_state != VoiceStateRecording) {
-    return;
-  }
+static void prv_open_mic_now(void) {
   s_active_round = ++s_round_counter;
   MicaVoiceCodec codec = settings_use_ulaw_codec() ? MicaCodecUlaw8k : MicaCodecAdpcm8k;
   MicTxHandlers handlers = {
@@ -275,11 +267,12 @@ static void prv_resolve_after_probe(void) {
     }
     return;
   }
-  // Fire 35 ms PTT cue first, wait 45 ms so motor vibration settles before mic opens.
+  // Fire 35 ms PTT cue immediately before opening mic; the 160 ms MEMS warmup
+  // blanking absorbs both motor impulse and PDM startup transient with zero extra lag.
   static const uint32_t s_ptt_seg[] = {35};
   const VibePattern pat = { .durations = s_ptt_seg, .num_segments = 1 };
   vibes_enqueue_custom_pattern(pat);
-  s_haptic_timer = app_timer_register(VOICE_HAPTIC_SETTLE_MS, prv_open_mic_after_haptic_cb, NULL);
+  prv_open_mic_now();
 }
 
 static void prv_probe_timeout_cb(void *context) {
@@ -395,6 +388,15 @@ bool voice_engine_start(bool engage_quiet) {
   }
   s_cancelled = false;
   bool want_quiet = engage_quiet && settings_is_quiet_listen();
+  // Fast zero-lag path: whenever STT is already synced ready, open the mic
+  // IMMEDIATELY (both HomeWindow and ChatWindow) instead of stalling 200-1200 ms
+  // on a BLE probe round-trip. PKJS engages/releases Quiet Time asynchronously
+  // on VOICE_START/VOICE_END when quiet_listen is enabled.
+  if (settings_is_stt_ready()) {
+    prv_notify_state(VoiceStateProbing);
+    prv_resolve_after_probe();
+    return true;
+  }
   if (connection_service_peek_pebble_app_connection()) {
     uint8_t req = want_quiet ? MICA_QUIET_REQ_START : MICA_QUIET_REQ_PROBE;
     if (bus_send_u8(MESSAGE_KEY_SYS_QUIET_REQ, req) == APP_MSG_OK) {

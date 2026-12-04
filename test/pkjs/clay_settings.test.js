@@ -1,6 +1,14 @@
 'use strict';
 
 var assert = require('assert');
+var Module = require('module');
+var origLoad = Module._load;
+Module._load = function(req, parent, isMain) {
+    if (req === 'message_keys') return {};
+    return origLoad.apply(this, arguments);
+};
+var Clay = require('../../app/node_modules/@rebble/clay/dist/js/index.js');
+Module._load = origLoad;
 var clayJson = require('../../app/src/pkjs/config.json');
 var customFn = require('../../app/src/pkjs/custom_config');
 var presets = require('../../app/src/pkjs/core/presets');
@@ -11,7 +19,32 @@ assert.strictEqual(/TTS_|ASSISTANT_RUNTIME|QUOTA|NOMINATIM|STATIC_MAP/i.test(raw
 var sections = clayJson.filter(function(n) { return n.type === 'section'; });
 assert.strictEqual(sections.length, 4, 'must have exactly 4 Clay cards');
 
-// 2. Simulate Clay runtime for custom_config.js
+// 2. Verify real @rebble/clay URL generation (tosource + template substitution + zero $$ corruption)
+global.Pebble = { platform: 'ios', getAccountToken: function() { return ''; }, getWatchToken: function() { return ''; }, addEventListener: function() {} };
+global.localStorage = { getItem: function() { return null; }, setItem: function() {} };
+var realClay = new Clay(clayJson, customFn, { autoHandleEvents: false, userData: {} });
+realClay.meta.userData = {
+    presets: { openai: presets.OPENAI_SERVICES, stt: presets.STT_SERVICES },
+    diagnosticsReport: '22:00:00 [sys] watch_ready',
+    forensic: {
+        count: 1,
+        latest: {
+            wavBytesLen: 16044,
+            wavBase64: 'UklGRg==',
+            meta: { round: 3, codec: 'ima-adpcm-8k', wavMs: 1000, wallMs: 1050, ratio: 0.95, rxChunks: 12, expectedChunks: 12, watchDropped: 0, missingSeqs: [], crcErrors: 0, rmsDb: -20.1, peak: 12000, clippedSamples: 0, snrDb: 18, speechPct: 75, transcript: '测试测试' }
+        },
+        history: []
+    }
+};
+var generatedUrl = realClay.generateUrl();
+assert.ok(generatedUrl.indexOf('data:text/html;charset=utf-8,') === 0, 'Clay must emit valid data URI');
+var decodedHtml = decodeURIComponent(generatedUrl.slice('data:text/html;charset=utf-8,'.length));
+assert.ok(decodedHtml.indexOf('mica-share-wav') >= 0, 'custom_config must survive tosource injection');
+assert.strictEqual(decodedHtml.indexOf('$$CUSTOM_FN$$'), -1, 'template placeholder must be fully substituted');
+delete global.Pebble;
+delete global.localStorage;
+
+// 3. Simulate Clay runtime for custom_config.js (verifying official item.set() API!)
 function createMockClay(initialVals, userData) {
     var items = {};
     var listeners = {};
@@ -21,9 +54,10 @@ function createMockClay(initialVals, userData) {
         var handlers = {};
         return {
             visible: true,
+            setCalls: 0,
             $element: [el],
             get: function() { return cur; },
-            set: function(v) { cur = v; },
+            set: function(v) { this.setCalls++; cur = v; el.innerHTML = v; },
             show: function() { this.visible = true; },
             hide: function() { this.visible = false; },
             on: function(ev, fn) { handlers[ev] = fn; },
@@ -68,38 +102,46 @@ var mock = createMockClay({
     STT_STATUS_BANNER: '',
     FORENSIC_VIEWER: '',
     DIAG_VIEWER: ''
-}, {
-    presets: { openai: presets.OPENAI_SERVICES, stt: presets.STT_SERVICES },
-    diagnosticsReport: '22:00:00 [sys] watch_ready',
-    forensic: {
-        count: 1,
-        latest: {
-            wavBytesLen: 16044,
-            wavBase64: 'UklGRg==',
-            meta: { round: 3, codec: 'ima-adpcm-8k', wavMs: 1000, wallMs: 1050, ratio: 0.95, rxChunks: 12, expectedChunks: 12, watchDropped: 0, missingSeqs: [], crcErrors: 0, rmsDb: -20.1, peak: 12000, clippedSamples: 0, snrDb: 18, transcript: '测试测试' }
-        }
-    }
-});
+}, realClay.meta.userData);
 
 customFn.call(mock);
 mock.fireAfterBuild();
 
-// OpenAI ollama selected -> openai fields & base_url visible, gemini/claude hidden, tools collapsed
+// OpenAI ollama selected -> openai fields & base_url visible, gemini/claude hidden
 assert.strictEqual(mock.items.llm_openai_base_url.visible, true);
 assert.strictEqual(mock.items.llm_gemini_key.visible, false);
 assert.strictEqual(mock.items.llm_claude_key.visible, false);
 assert.strictEqual(mock.items.forensic_enabled.visible, false);
 
+// CRITICAL: FORENSIC_VIEWER & DIAG_VIEWER must remain VISIBLE even when show_tools=false if data exists!
+assert.strictEqual(mock.items.FORENSIC_VIEWER.visible, true);
+assert.strictEqual(mock.items.DIAG_VIEWER.visible, true);
+
+// Official Clay item.set() API must be used for text components
+assert.ok(mock.items.STT_STATUS_BANNER.setCalls >= 1);
+assert.ok(mock.items.FORENSIC_VIEWER.setCalls >= 1);
+assert.ok(mock.items.DIAG_VIEWER.setCalls >= 1);
+
 // Live STT banner reflects groq ready
-assert.ok(mock.items.STT_STATUS_BANNER.$element[0].innerHTML.indexOf('已启用手表直录') >= 0);
+assert.ok(mock.items.STT_STATUS_BANNER.get().indexOf('已启用手表直录') >= 0);
 
-// Forensic viewer renders <audio> player & download link
-var fHtml = mock.items.FORENSIC_VIEWER.$element[0].innerHTML;
-assert.ok(fHtml.indexOf('<audio controls') >= 0);
-assert.ok(fHtml.indexOf('download="mica-r3.wav"') >= 0);
+// Forensic viewer renders audio, explicit play, share/save, copy base64, and LAN upload
+var fHtml = mock.items.FORENSIC_VIEWER.get();
+assert.ok(fHtml.indexOf('<audio id="mica-wav-audio"') >= 0);
+assert.ok(fHtml.indexOf('id="mica-play-wav"') >= 0);
+assert.ok(fHtml.indexOf('id="mica-share-wav"') >= 0);
+assert.ok(fHtml.indexOf('id="mica-copy-wav"') >= 0);
+assert.ok(fHtml.indexOf('id="mica-upload-wav"') >= 0);
 assert.ok(fHtml.indexOf('测试测试') >= 0);
+assert.ok(fHtml.indexOf('sp=75%') >= 0);
 
-// Toggle show_tools -> reveals forensic & diag
+// Diagnostics viewer renders copy button, share button, and selectable textarea
+var dHtml = mock.items.DIAG_VIEWER.get();
+assert.ok(dHtml.indexOf('id="mica-copy-diag"') >= 0);
+assert.ok(dHtml.indexOf('id="mica-share-diag"') >= 0);
+assert.ok(dHtml.indexOf('<textarea id="mica-diag-box"') >= 0);
+
+// Toggle show_tools -> reveals advanced toggles
 mock.items.show_tools.set(true);
 mock.items.show_tools.trigger('change');
 assert.strictEqual(mock.items.forensic_enabled.visible, true);
