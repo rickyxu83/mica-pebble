@@ -167,10 +167,7 @@ void root_window_push(RootWindow *window) {
 }
 
 void root_window_destroy(RootWindow *window) {
-#ifdef PBL_RGB_BACKLIGHT
-  light_set_system_color();
-#endif
-  light_enable(false);
+  settings_release_backlight(true);
   window_destroy(window->window);
   free(window);
 }
@@ -190,20 +187,11 @@ static void prv_set_rec_backlight(uint8_t intensity, bool enable_now) {
   if (intensity < ROOT_BACKLIGHT_MIN) {
     intensity = ROOT_BACKLIGHT_MIN;
   }
-  settings_apply_backlight_color(intensity);
-  if (enable_now) {
-    light_enable(true);
-  }
+  settings_apply_recording_backlight(intensity, enable_now);
 }
 
 static void prv_restore_backlight(bool keep_lit) {
-  // Keep the user's configured Radio LCD backlight color on standby/conversation
-  // instead of snapping back to white, while releasing the forced-on lock.
-  settings_apply_backlight_color(255);
-  light_enable(false);
-  if (keep_lit) {
-    light_enable_interaction();
-  }
+  settings_apply_backlight_state(keep_lit);
 }
 
 static GColor prv_surface_color(const RootWindow *rw) {
@@ -445,7 +433,7 @@ static void prv_window_appear(Window *window) {
   rw->notice_text[0] = '\0';
 
   window_set_background_color(rw->window, prv_surface_color(rw));
-  settings_apply_backlight_color(255);
+  settings_apply_backlight_state(false);
 
   rw->bt_connected = connection_service_peek_pebble_app_connection();
   rw->panel_layer = blayer_create(bounds);

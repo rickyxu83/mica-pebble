@@ -476,7 +476,7 @@ static void prv_window_load(Window *window) {
 
 static void prv_window_appear(Window *window) {
   window_set_background_color(window, COLOR_FALLBACK(GColorLightGray, GColorWhite));
-  settings_apply_backlight_color(255);
+  settings_apply_backlight_state(false);
   SessionWindow *sw = (SessionWindow *)window_get_user_data(window);
   s_active_session_window = sw;
   if (sw->status_layer) {
@@ -1155,7 +1155,7 @@ static void prv_conversation_manager_handler(bool entry_added, void* context) {
       sw->content_height = sw->content_height - old_height + new_height;
       prv_update_thinking_layer(sw);
       prv_set_scroll_height(sw);
-      light_enable_interaction();
+      settings_apply_backlight_state(true);
     }
     return;
   }
@@ -1225,7 +1225,7 @@ static void prv_conversation_manager_handler(bool entry_added, void* context) {
   prv_update_thinking_layer(sw);
   prv_set_scroll_height_ex(sw, force_scroll);
   prv_update_voice_stage(sw);
-  light_enable_interaction();
+  settings_apply_backlight_state(true);
   prv_refresh_timeout(sw);
   // For responses that took longer than five seconds, pulse the vibe when we get useful data.
   switch (entry_type) {
@@ -1419,7 +1419,7 @@ static bool prv_move_clarification_selection(SessionWindow *sw, int delta) {
     clarification->selected_index = 0;
   }
   prv_update_segment_for_entry(sw, entry);
-  light_enable_interaction();
+  settings_apply_backlight_state(true);
   return true;
 }
 
@@ -1871,10 +1871,7 @@ static void prv_set_recording_backlight_intensity(uint8_t intensity, bool enable
   if (intensity < MIC_BACKLIGHT_MIN) {
     intensity = MIC_BACKLIGHT_MIN;
   }
-  settings_apply_backlight_color(intensity);
-  if (enable_now) {
-    light_enable(true);
-  }
+  settings_apply_recording_backlight(intensity, enable_now);
 }
 
 static void prv_conv_header_update_proc(Layer *layer, GContext *ctx) {
@@ -1937,13 +1934,7 @@ static void prv_conv_footer_update_proc(Layer *layer, GContext *ctx) {
 }
 
 static void prv_restore_backlight(bool keep_lit) {
-  // Keep the user's configured Radio LCD backlight color instead of snapping
-  // back to white, while releasing the forced-on recording lock.
-  settings_apply_backlight_color(255);
-  light_enable(false);
-  if (keep_lit) {
-    light_enable_interaction();
-  }
+  settings_apply_backlight_state(keep_lit);
 }
 
 static void prv_stage_anim_stop(SessionWindow *sw) {

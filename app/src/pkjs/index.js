@@ -42,6 +42,7 @@ var WATCH_SETTING_KEYS = [
     'CONFIRM_TRANSCRIPTS',
     'USE_SYSTEM_CJK_FONT',
     'THEME_COLOUR',
+    'BACKLIGHT_MODE',
     'REC_BACKLIGHT_COLOR',
     'IDLE_EXIT_TIMEOUT',
     'QUIET_LISTEN',
@@ -109,6 +110,20 @@ function evalSttEnabled(source) {
     return enabled;
 }
 
+function buildWatchSyncPayload(source) {
+    var payload = {STT_ENABLED: evalSttEnabled(source)};
+    var blMode = config.getSetting('BACKLIGHT_MODE', '1');
+    var blColor = config.getSetting('REC_BACKLIGHT_COLOR', '3');
+    if (blMode !== undefined && blMode !== null && blMode !== '') {
+        payload.BACKLIGHT_MODE = String(blMode);
+    }
+    if (blColor !== undefined && blColor !== null && blColor !== '') {
+        payload.REC_BACKLIGHT_COLOR = String(blColor);
+    }
+    console.log('[BL] ' + source + ': mode=' + payload.BACKLIGHT_MODE + ' color=' + payload.REC_BACKLIGHT_COLOR);
+    return payload;
+}
+
 Pebble.addEventListener('webviewclosed', function(e) {
     if (!e || !e.response) {
         messageQueue.enqueue({CONFIG_CLOSED: 1});
@@ -133,6 +148,7 @@ Pebble.addEventListener('webviewclosed', function(e) {
     }
     // Only send a boolean capability flag to the watch; STT URL & key stay on phone.
     watchPayload.STT_ENABLED = evalSttEnabled('webviewclosed');
+    console.log('[BL] webviewclosed: mode=' + watchPayload.BACKLIGHT_MODE + ' color=' + watchPayload.REC_BACKLIGHT_COLOR);
     messageQueue.enqueue(watchPayload);
     if (config.isLocationEnabled()) {
         location.update();
@@ -169,7 +185,7 @@ function main() {
     stt.init();
     diagnostics.record('app_start', 'Mica PKJS started');
     Pebble.addEventListener('appmessage', handleAppMessage);
-    messageQueue.enqueue({STT_ENABLED: evalSttEnabled('main')});
+    messageQueue.enqueue(buildWatchSyncPayload('main'));
 }
 
 function runAiTest() {
@@ -217,7 +233,7 @@ function handleAppMessageInner(e) {
         return;
     }
     if ('WATCH_READY' in data) {
-        messageQueue.enqueue({STT_ENABLED: evalSttEnabled('watch_ready')});
+        messageQueue.enqueue(buildWatchSyncPayload('watch_ready'));
         return;
     }
     if ('STT_CANCEL' in data) {

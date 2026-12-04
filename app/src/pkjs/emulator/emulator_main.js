@@ -16,11 +16,25 @@ function evalSttEnabled(source) {
     return enabled;
 }
 
+function buildWatchSyncPayload(source) {
+    var payload = {STT_ENABLED: evalSttEnabled(source)};
+    var blMode = config.getSetting('BACKLIGHT_MODE', '1');
+    var blColor = config.getSetting('REC_BACKLIGHT_COLOR', '3');
+    if (blMode !== undefined && blMode !== null && blMode !== '') {
+        payload.BACKLIGHT_MODE = String(blMode);
+    }
+    if (blColor !== undefined && blColor !== null && blColor !== '') {
+        payload.REC_BACKLIGHT_COLOR = String(blColor);
+    }
+    console.log('[BL] ' + source + ': mode=' + payload.BACKLIGHT_MODE + ' color=' + payload.REC_BACKLIGHT_COLOR);
+    return payload;
+}
+
 function main() {
     location.update();
     stt.init();
     Pebble.addEventListener('appmessage', handleAppMessage);
-    messageQueue.enqueue({STT_ENABLED: evalSttEnabled('emu_main')});
+    messageQueue.enqueue(buildWatchSyncPayload('emu_main'));
 }
 
 
@@ -29,7 +43,7 @@ function handleAppMessage(e) {
     console.log(JSON.stringify(e));
     var data = e.payload;
     if ('WATCH_READY' in data) {
-        messageQueue.enqueue({STT_ENABLED: evalSttEnabled('emu_watch_ready')});
+        messageQueue.enqueue(buildWatchSyncPayload('emu_watch_ready'));
         return;
     }
     if ('QUIET_START' in data) {

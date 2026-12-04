@@ -58,6 +58,17 @@ module.exports = function(minified) {
             options: ['SiliconFlow', 'Groq', 'OpenAI', 'Google Gemini (reuses the LLM key above)', 'Custom']
         },
         STT_API_KEY: {label: 'STT API key', desc: 'Stored only on this phone, never sent to the watch. The Gemini preset reuses the LLM key above when blank.'},
+        H_BACKLIGHT: {text: 'Backlight'},
+        BACKLIGHT_MODE: {
+            label: 'Backlight mode',
+            desc: 'Controls when the backlight stays on while Mica is in the foreground. Applies immediately; Always on uses slightly more battery.',
+            options: ['Always on (default)', 'Follow system', 'Off']
+        },
+        REC_BACKLIGHT_COLOR: {
+            label: 'Backlight colour',
+            desc: 'RGB frontlight tint used across standby, conversation, and recording (pulses with your voice while recording). Applies immediately.',
+            options: ['Amber (default)', 'Red', 'Green', 'White', 'Cyan', 'Blue', 'Purple']
+        },
         SHOW_ADVANCED: {label: 'Advanced settings', desc: 'Models, endpoints, voice details, personalization and diagnostics. Most users never need this.'},
         H_ADV_ASSISTANT: {text: 'Assistant'},
         ASSISTANT_RUNTIME: {
@@ -87,11 +98,6 @@ module.exports = function(minified) {
             label: 'Theme colour',
             desc: 'Page background and accent colour. Reopen Mica to apply everywhere.',
             options: ['Lavender', 'Celeste', 'Mint', 'Melon']
-        },
-        REC_BACKLIGHT_COLOR: {
-            label: 'Backlight colour',
-            desc: 'Backlight tint used across standby, conversation, and recording (pulses with your voice while recording).',
-            options: ['Red (default)', 'Green', 'Amber (walkie-talkie)']
         },
         IDLE_EXIT_TIMEOUT: {
             label: 'Idle auto-exit',
@@ -147,7 +153,6 @@ module.exports = function(minified) {
         'TTS_VOICE',
         'H_ADV_PERSONAL',
         'THEME_COLOUR',
-        'REC_BACKLIGHT_COLOR',
         'IDLE_EXIT_TIMEOUT',
         'languageCode',
         'unitPreference',

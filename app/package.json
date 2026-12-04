@@ -1,7 +1,7 @@
 {
   "name": "mica",
   "author": "Thomas Bolger and Mica contributors",
-  "version": "0.3.13",
+  "version": "0.3.14",
   "keywords": [
     "pebble-app"
   ],
@@ -221,7 +221,8 @@
       "TTS_VOICE",
       "AUDIO_OUT_START",
       "AUDIO_OUT_CHUNK",
-      "AUDIO_OUT_END"
+      "AUDIO_OUT_END",
+      "BACKLIGHT_MODE"
     ],
     "resources": {
       "media": [

@@ -7,6 +7,7 @@ const assert = require('assert');
 const path = require('path');
 
 const customConfig = require(path.join(__dirname, '../app/src/pkjs/custom_config'));
+const configJson = require(path.join(__dirname, '../app/src/pkjs/config.json'));
 
 // Minimal stand-in for minified's M object used by Clay ($element.select()).
 function M(nodes) {
@@ -69,6 +70,9 @@ function buildPage(uiLanguage) {
         STT_MODEL: makeDomItem('whisper-1'),
         STT_API_KEY: makeDomItem('my-secret-key'),
         STT_KEY_HELP: makeDomItem(null),
+        H_BACKLIGHT: makeDomItem(null),
+        BACKLIGHT_MODE: makeDomItem('1', ['常亮（默认）', '跟随系统', '关闭']),
+        REC_BACKLIGHT_COLOR: makeDomItem('3', ['琥珀（默认）', '红色', '绿色', '白色', '青色', '蓝色', '紫色']),
         SUBMIT: makeDomItem(null)
     };
     let afterBuild = null;
@@ -102,10 +106,17 @@ function ok(name, cond) {
     ok('en: submit rewritten', items.SUBMIT.setValue === 'Save');
     ok('en: stt help localized', items.STT_KEY_HELP.setValue.indexOf('Custom:') === 0);
 
-    // Advanced is off by default: advanced items hidden, basics stay visible.
+    // Advanced is off by default: advanced items hidden, basics + backlight stay visible.
     ok('advanced off: STT model hidden', items.STT_MODEL.hidden === true);
     ok('advanced off: STT provider visible', items.STT_PROVIDER.hidden === false);
     ok('advanced off: LLM provider visible', items.LLM_PROVIDER.hidden === false);
+    ok('advanced off: backlight heading visible', items.H_BACKLIGHT.hidden === false);
+    ok('advanced off: backlight mode visible', items.BACKLIGHT_MODE.hidden === false);
+    ok('advanced off: backlight color visible', items.REC_BACKLIGHT_COLOR.hidden === false);
+    ok('en: backlight heading rewritten', items.H_BACKLIGHT.setValue === 'Backlight');
+    ok('en: backlight mode label rewritten', items.BACKLIGHT_MODE._els.labelEl.innerHTML === 'Backlight mode');
+    ok('en: backlight mode options rewritten', items.BACKLIGHT_MODE._els.optionEls[0].innerHTML === 'Always on (default)' && items.BACKLIGHT_MODE._els.optionEls[2].innerHTML === 'Off');
+    ok('en: backlight color options rewritten', items.REC_BACKLIGHT_COLOR._els.optionEls[0].innerHTML === 'Amber (default)' && items.REC_BACKLIGHT_COLOR._els.optionEls.length === 7);
 
     // Flipping Advanced on reveals the advanced items again.
     items.SHOW_ADVANCED.value = true;
@@ -132,6 +143,25 @@ function ok(name, cond) {
     ok('zh: label untouched', items.LLM_PROVIDER._els.labelEl.innerHTML === '中文标签');
     ok('zh: heading untouched', items.H_BASIC.setValue === null);
     ok('zh: stt help Chinese', items.STT_KEY_HELP.setValue.indexOf('自定义：') === 0);
+}
+
+// --- config.json defaults for Backlight group ---
+{
+    const allItems = [];
+    configJson.forEach(entry => {
+        if (Array.isArray(entry.items)) {
+            entry.items.forEach(it => allItems.push(it));
+        } else {
+            allItems.push(entry);
+        }
+    });
+    const modeItems = allItems.filter(it => it.messageKey === 'BACKLIGHT_MODE');
+    const colorItems = allItems.filter(it => it.messageKey === 'REC_BACKLIGHT_COLOR');
+    ok('config.json: single BACKLIGHT_MODE item', modeItems.length === 1);
+    ok('config.json: BACKLIGHT_MODE defaults to always-on (1)', modeItems[0].defaultValue === '1');
+    ok('config.json: single REC_BACKLIGHT_COLOR item', colorItems.length === 1);
+    ok('config.json: REC_BACKLIGHT_COLOR defaults to amber (3)', colorItems[0].defaultValue === '3');
+    ok('config.json: REC_BACKLIGHT_COLOR has 7 colors', colorItems[0].options.length === 7);
 }
 
 console.log('test_settings_page: all ' + passed + ' checks passed');
