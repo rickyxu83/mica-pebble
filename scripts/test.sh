@@ -17,7 +17,8 @@ echo "OK: hygiene clean"
 echo "==> [2/3] Host C unit tests"
 TMP_BIN1="$(mktemp /tmp/mica-c-core.XXXXXX)"
 TMP_BIN2="$(mktemp /tmp/mica-c-dsp.XXXXXX)"
-trap 'rm -f "$TMP_BIN1" "$TMP_BIN2"' EXIT
+TMP_BIN3="$(mktemp /tmp/mica-c-sched.XXXXXX)"
+trap 'rm -f "$TMP_BIN1" "$TMP_BIN2" "$TMP_BIN3"' EXIT
 
 gcc -std=c11 -Wall -Wextra -Werror -DMICA_HOST_TEST \
   -I"$ROOT/app/src/c" \
@@ -32,6 +33,13 @@ gcc -std=c11 -Wall -Wextra -Werror -DMICA_HOST_TEST \
   "$ROOT/test/c/test_dsp_codec.c" \
   -lm -o "$TMP_BIN2"
 "$TMP_BIN2"
+
+gcc -std=c11 -Wall -Wextra -Werror -DMICA_HOST_TEST \
+  -I"$ROOT/app/src/c" \
+  "$ROOT/app/src/c/service/schedule_service.c" \
+  "$ROOT/test/c/test_schedule.c" \
+  -o "$TMP_BIN3"
+"$TMP_BIN3"
 
 echo "==> [3/3] PKJS Node unit tests"
 for f in "$ROOT"/test/pkjs/*.test.js; do

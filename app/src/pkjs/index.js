@@ -9,8 +9,11 @@ var config = require('./core/config');
 var diagnostics = require('./core/diagnostics');
 var transport = require('./core/transport');
 var quiet = require('./services/quiet');
+var location = require('./services/location');
+var timelineMirror = require('./services/timeline_mirror');
 var sttPipeline = require('./stt/pipeline');
 var forensic = require('./stt/forensic');
+var intentExecutor = require('./intents/executor');
 
 var clay = new Clay(clayConfig, customConfig, {
     autoHandleEvents: false,
@@ -45,6 +48,19 @@ function handleInbox(data) {
             quiet.start(sendAck);
         } else {
             sendAck();
+        }
+        return;
+    }
+    if (data.SCHED_OP === protocol.SCHED_OP.DELETE &&
+        data.SCHED_KIND === protocol.SCHED_KIND.REMINDER &&
+        typeof data.SCHED_ID === 'number') {
+        timelineMirror.deletePin(data.SCHED_ID);
+        return;
+    }
+    if (data.CHAT_PROMPT !== undefined) {
+        var prompt = String(data.CHAT_PROMPT || '');
+        if (!intentExecutor.tryHandle(prompt, {})) {
+            intentExecutor.sendChatReply('AI 对话引擎将在 Phase 3 接入（已收到：' + prompt + '）');
         }
         return;
     }
@@ -85,9 +101,10 @@ function onWebviewClosed(e) {
 function boot() {
     var purged = store.purgeLegacyIfNeeded();
     quiet.stop();
+    location.update();
     transport.init();
     transport.onMessage(handleInbox);
-    diagnostics.record('app_start', 'v0.4.0-phase1 purged=' + purged);
+    diagnostics.record('app_start', 'v0.4.0-phase2 purged=' + purged);
     syncWatchConfig(false);
     console.log('Mica v0.4.0 PKJS ready (purged=' + purged + ')');
 }

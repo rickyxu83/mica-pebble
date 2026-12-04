@@ -1,108 +1,154 @@
 #include <pebble.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "core/bus.h"
 #include "core/fonts.h"
 #include "core/log.h"
+#include "core/protocol.h"
 #include "core/settings.h"
+#include "service/health_service.h"
+#include "service/schedule_service.h"
+#include "service/vibe_player.h"
 #include "service/voice_engine.h"
 #include "ui/home_window.h"
+#include "ui/list_window.h"
+#include "ui/menu_window.h"
+#include "ui/ring_window.h"
 
 #define APP_TAG "APP"
 
 static HomeWindow *s_home = NULL;
 
-// Phase 1 transcript inspection window (replaced by full ChatWindow in Phase 3)
+// Phase 2 prompt reply viewer (upgraded to full ChatWindow with cards in Phase 3)
 typedef struct {
   Window *window;
   Layer *layer;
-  char text[256];
-} TranscriptPreview;
+  MicaBusHandle bus_handle;
+  char prompt[160];
+  char reply[512];
+  size_t reply_len;
+} SimpleReplyWin;
 
-static void prv_preview_draw(Layer *layer, GContext *ctx) {
+static void prv_reply_draw(Layer *layer, GContext *ctx) {
   Window *w = layer_get_window(layer);
-  TranscriptPreview *tp = w ? (TranscriptPreview *)window_get_user_data(w) : NULL;
-  if (!tp) return;
+  SimpleReplyWin *rw = w ? (SimpleReplyWin *)window_get_user_data(w) : NULL;
+  if (!rw) return;
   GRect b = layer_get_bounds(layer);
+  bool zh = settings_is_zh();
+
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
-
   graphics_context_set_fill_color(ctx, GColorBlack);
-  graphics_fill_rect(ctx, GRect(0, 0, b.size.w, 24), 0, GCornerNone);
+  graphics_fill_rect(ctx, GRect(0, 0, b.size.w, 26), 0, GCornerNone);
+
   graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, settings_is_zh() ? "STT 识别结果" : "STT RESULT",
-      settings_is_zh() ? fonts_get()->zh_18 : fonts_get()->small_en,
-      GRect(6, 2, b.size.w - 12, 20),
+  graphics_draw_text(ctx, rw->prompt, zh ? fonts_get()->zh_18 : fonts_get()->small_en,
+      GRect(6, zh ? 2 : 5, b.size.w - 12, 22),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
   graphics_context_set_text_color(ctx, GColorBlack);
-  graphics_draw_text(ctx, tp->text,
-      settings_is_zh() ? fonts_get()->zh_18 : fonts_get()->body_en,
-      GRect(8, 32, b.size.w - 16, b.size.h - 40),
+  const char *body = rw->reply[0] ? rw->reply : (zh ? "处理中…" : "Working...");
+  graphics_draw_text(ctx, body, zh ? fonts_get()->zh_18 : fonts_get()->body_en,
+      GRect(8, 34, b.size.w - 16, b.size.h - 40),
       GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
 }
 
-static void prv_preview_unload(Window *window) {
-  TranscriptPreview *tp = (TranscriptPreview *)window_get_user_data(window);
-  if (!tp) return;
-  if (tp->layer) layer_destroy(tp->layer);
-  window_destroy(window);
-  free(tp);
+static void prv_reply_inbox(DictionaryIterator *iter, void *ctx) {
+  SimpleReplyWin *rw = (SimpleReplyWin *)ctx;
+  if (!rw) return;
+  char chunk[160];
+  if (bus_read_str(iter, MESSAGE_KEY_CHAT_CHUNK, chunk, sizeof(chunk))) {
+    int w = snprintf(rw->reply + rw->reply_len, sizeof(rw->reply) - rw->reply_len, "%s", chunk);
+    if (w > 0) {
+      size_t add = (size_t)w;
+      if (rw->reply_len + add >= sizeof(rw->reply)) {
+        rw->reply_len = sizeof(rw->reply) - 1;
+      } else {
+        rw->reply_len += add;
+      }
+    }
+    if (rw->layer) layer_mark_dirty(rw->layer);
+  }
 }
 
-static void prv_open_transcript_preview(const char *prompt) {
-  TranscriptPreview *tp = (TranscriptPreview *)calloc(1, sizeof(TranscriptPreview));
-  if (!tp) return;
-  snprintf(tp->text, sizeof(tp->text), "%s", prompt ? prompt : "");
-  tp->window = window_create();
-  window_set_user_data(tp->window, tp);
-  window_set_window_handlers(tp->window, (WindowHandlers) {
-    .unload = prv_preview_unload,
-  });
-  Layer *root = window_get_root_layer(tp->window);
-  tp->layer = layer_create(layer_get_bounds(root));
-  layer_set_update_proc(tp->layer, prv_preview_draw);
-  layer_add_child(root, tp->layer);
-  window_stack_push(tp->window, true);
+static void prv_reply_unload(Window *window) {
+  SimpleReplyWin *rw = (SimpleReplyWin *)window_get_user_data(window);
+  if (!rw) return;
+  if (rw->bus_handle != MICA_BUS_INVALID_HANDLE) bus_unregister_inbox(rw->bus_handle);
+  if (rw->layer) layer_destroy(rw->layer);
+  window_destroy(window);
+  free(rw);
+}
+
+static void prv_submit_prompt(const char *prompt) {
+  if (!prompt || !prompt[0]) return;
+  SimpleReplyWin *rw = (SimpleReplyWin *)calloc(1, sizeof(SimpleReplyWin));
+  if (!rw) return;
+  rw->bus_handle = MICA_BUS_INVALID_HANDLE;
+  snprintf(rw->prompt, sizeof(rw->prompt), "%s", prompt);
+  rw->window = window_create();
+  window_set_user_data(rw->window, rw);
+  window_set_window_handlers(rw->window, (WindowHandlers) { .unload = prv_reply_unload });
+  Layer *root = window_get_root_layer(rw->window);
+  rw->layer = layer_create(layer_get_bounds(root));
+  layer_set_update_proc(rw->layer, prv_reply_draw);
+  layer_add_child(root, rw->layer);
+  rw->bus_handle = bus_register_inbox(prv_reply_inbox, rw);
+  window_stack_push(rw->window, true);
+
+  DictionaryIterator *out = NULL;
+  if (app_message_outbox_begin(&out) == APP_MSG_OK && out) {
+    dict_write_cstring(out, MESSAGE_KEY_CHAT_PROMPT, prompt);
+    app_message_outbox_send();
+  }
+}
+
+static void prv_open_brief(void) {
+  prv_submit_prompt(settings_is_zh() ? "今日简报" : "Daily brief");
 }
 
 static void prv_on_open_channel(MicaChannel ch) {
-  if (!s_home) return;
-  const bool zh = settings_is_zh();
   switch (ch) {
     case MicaChannelAlarms:
-      home_window_show_notice(s_home, zh ? "Phase 2 接入闹钟页" : "Alarms in Phase 2");
+      list_window_push(MICA_SCHED_KIND_ALARM);
       break;
     case MicaChannelTimers:
-      home_window_show_notice(s_home, zh ? "Phase 2 接入计时页" : "Timers in Phase 2");
+      list_window_push(MICA_SCHED_KIND_TIMER);
       break;
     case MicaChannelReminders:
-      home_window_show_notice(s_home, zh ? "Phase 2 接入提醒页" : "Reminders in Phase 2");
+      list_window_push(MICA_SCHED_KIND_REMINDER);
       break;
     case MicaChannelBrief:
-      home_window_show_notice(s_home, zh ? "Phase 3 接入今日简报" : "Brief in Phase 3");
+      prv_open_brief();
       break;
     case MicaChannelMenu:
     default:
-      home_window_show_notice(s_home, zh ? "Phase 2 接入更多菜单" : "Menu in Phase 2");
+      menu_window_push(prv_open_brief);
       break;
   }
 }
 
 static void prv_init(void) {
-  MICA_LOG_I(APP_TAG, "Mica v0.4.0 init (Phase 1)");
+  MICA_LOG_I(APP_TAG, "Mica v0.4.0 init (Phase 2)");
   bus_init();
   settings_init();
   app_touch_navigation_enable(true);
   fonts_init();
+  schedule_init();
+  health_service_init();
   voice_engine_init();
+
+  MicaScheduleItem fired;
+  if (schedule_handle_wakeup_launch(&fired)) {
+    ring_window_push(&fired);
+    return;
+  }
 
   MicaHomeDelegates delegates = {
     .on_open_channel = prv_on_open_channel,
-    .on_submit_prompt = prv_open_transcript_preview,
-    .peek_next_alarm = NULL,
+    .on_submit_prompt = prv_submit_prompt,
+    .peek_next_alarm = schedule_peek_next_alarm,
   };
   s_home = home_window_create(&delegates);
   home_window_push(s_home);
@@ -113,7 +159,10 @@ static void prv_deinit(void) {
     home_window_destroy(s_home);
     s_home = NULL;
   }
+  vibe_stop();
   voice_engine_deinit();
+  health_service_deinit();
+  schedule_deinit();
   fonts_deinit();
   settings_deinit();
   bus_deinit();
