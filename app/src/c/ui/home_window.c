@@ -277,7 +277,7 @@ static void prv_voice_state_cb(MicaVoiceState state, void *ctx) {
   if (state == VoiceStateIdle) {
     prv_anim_start(hw);
     prv_idle_arm(hw);
-  } else if (state == VoiceStateRecording) {
+  } else if (state == VoiceStatePreparing || state == VoiceStateRecording) {
     prv_idle_cancel(hw);
     prv_anim_stop(hw);
   } else if (state == VoiceStateTranscribing) {
@@ -391,8 +391,10 @@ static void prv_panel_draw(Layer *layer, GContext *ctx) {
       main_line = zh ? "更多菜单" : "MORE MENU";
       break;
   }
-  if (st == VoiceStateProbing) {
-    snprintf(sub_buf, sizeof(sub_buf), "%s", zh ? "正在准备频道…" : "Starting mic...");
+  if (st == VoiceStateProbing || st == VoiceStatePreparing) {
+    snprintf(sub_buf, sizeof(sub_buf), "%s", zh ? "正在准备录音…" : "Preparing...");
+  } else if (st == VoiceStateRecording) {
+    snprintf(sub_buf, sizeof(sub_buf), "%s", zh ? "正在录音…" : "Listening...");
   } else if (hw->notice_text[0]) {
     snprintf(sub_buf, sizeof(sub_buf), "%s", hw->notice_text);
   }
@@ -421,7 +423,8 @@ static void prv_panel_draw(Layer *layer, GContext *ctx) {
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   if (show_sub) {
-    GFont sub_font = ((st == VoiceStateProbing || hw->notice_text[0]) && zh)
+    GFont sub_font = ((st == VoiceStateProbing || st == VoiceStatePreparing ||
+                       st == VoiceStateRecording || hw->notice_text[0]) && zh)
         ? fonts_get()->zh_18 : fonts_get()->small_en;
     graphics_draw_text(ctx, sub_buf, sub_font,
         GRect(8, main_y + 24, w - 16, 20),
@@ -516,11 +519,12 @@ static void prv_down_click(ClickRecognizerRef rec, void *ctx) {
 static void prv_select_click(ClickRecognizerRef rec, void *ctx) {
   (void)rec;
   HomeWindow *hw = (HomeWindow *)ctx;
-  if (voice_engine_state() == VoiceStateRecording) {
+  MicaVoiceState st = voice_engine_state();
+  if (st == VoiceStatePreparing || st == VoiceStateRecording) {
     voice_engine_finish();
     return;
   }
-  if (voice_engine_state() != VoiceStateIdle) {
+  if (st != VoiceStateIdle) {
     return;
   }
   prv_idle_arm(hw);

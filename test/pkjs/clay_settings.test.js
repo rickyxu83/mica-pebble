@@ -100,6 +100,7 @@ var mock = createMockClay({
     diag_enabled: true,
     clear_diag: false,
     STT_STATUS_BANNER: '',
+    LLM_MODEL_PICKER: '',
     FORENSIC_VIEWER: '',
     DIAG_VIEWER: ''
 }, realClay.meta.userData);
@@ -119,8 +120,15 @@ assert.strictEqual(mock.items.DIAG_VIEWER.visible, false);
 
 // Official Clay item.set() API must be used for text components
 assert.ok(mock.items.STT_STATUS_BANNER.setCalls >= 1);
+assert.ok(mock.items.LLM_MODEL_PICKER.setCalls >= 1);
 assert.ok(mock.items.FORENSIC_VIEWER.setCalls >= 1);
 assert.ok(mock.items.DIAG_VIEWER.setCalls >= 1);
+
+// AI Model Picker renders refresh button, status line, and scrollable list
+var mpHtml = mock.items.LLM_MODEL_PICKER.get();
+assert.ok(mpHtml.indexOf('id="mica-fetch-models"') >= 0);
+assert.ok(mpHtml.indexOf('id="mica-model-status"') >= 0);
+assert.ok(mpHtml.indexOf('id="mica-model-list"') >= 0);
 
 // Live STT banner reflects groq ready with instrument pill styling
 assert.ok(mock.items.STT_STATUS_BANNER.get().indexOf('已启用手表直录') >= 0);

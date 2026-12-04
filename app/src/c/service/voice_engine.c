@@ -13,13 +13,16 @@
 #define VOICE_TAG "VOICE"
 
 #define VOICE_PROBE_TIMEOUT_MS     1200U
-#define VOICE_MAX_DURATION_SEC     15U
 #define VOICE_STT_TIMEOUT_MS       35000U
 #define VOICE_LEVEL_TICK_MS        85U
 #define VOICE_LEVEL_STALE_MS       950U
 #define VOICE_BACKLIGHT_MIN        96U
 #define VOICE_BACKLIGHT_MAX        255U
 #define VOICE_BACKLIGHT_MAX_STEP   20
+
+static inline bool prv_is_capturing_state(MicaVoiceState st) {
+  return st == VoiceStatePreparing || st == VoiceStateRecording;
+}
 
 static MicaVoiceState s_state = VoiceStateIdle;
 static MicaVoiceObserver s_obs;
@@ -41,6 +44,8 @@ static uint8_t s_ui_shade = 0;
 static uint64_t s_level_rx_ms = 0;
 
 static AppTimer *s_probe_timer = NULL;
+static AppTimer *s_vibe_settle_timer = NULL;
+static AppTimer *s_preroll_timer = NULL;
 static AppTimer *s_sec_timer = NULL;
 static AppTimer *s_level_timer = NULL;
 static AppTimer *s_stt_timer = NULL;
@@ -53,10 +58,12 @@ static uint64_t prv_now_ms(void) {
 }
 
 static void prv_cancel_all_timers(void) {
-  if (s_probe_timer)  { app_timer_cancel(s_probe_timer);  s_probe_timer = NULL; }
-  if (s_sec_timer)    { app_timer_cancel(s_sec_timer);    s_sec_timer = NULL; }
-  if (s_level_timer)  { app_timer_cancel(s_level_timer);  s_level_timer = NULL; }
-  if (s_stt_timer)    { app_timer_cancel(s_stt_timer);    s_stt_timer = NULL; }
+  if (s_probe_timer)       { app_timer_cancel(s_probe_timer);       s_probe_timer = NULL; }
+  if (s_vibe_settle_timer) { app_timer_cancel(s_vibe_settle_timer); s_vibe_settle_timer = NULL; }
+  if (s_preroll_timer)     { app_timer_cancel(s_preroll_timer);     s_preroll_timer = NULL; }
+  if (s_sec_timer)         { app_timer_cancel(s_sec_timer);         s_sec_timer = NULL; }
+  if (s_level_timer)       { app_timer_cancel(s_level_timer);       s_level_timer = NULL; }
+  if (s_stt_timer)         { app_timer_cancel(s_stt_timer);         s_stt_timer = NULL; }
 }
 
 static void prv_release_quiet(void) {
@@ -92,7 +99,7 @@ static void prv_reset_meters(void) {
 static void prv_level_tick_cb(void *context) {
   (void)context;
   s_level_timer = NULL;
-  if (s_state != VoiceStateRecording) {
+  if (!prv_is_capturing_state(s_state)) {
     return;
   }
 
@@ -158,7 +165,7 @@ static void prv_level_tick_cb(void *context) {
 static void prv_sec_tick_cb(void *context) {
   (void)context;
   s_sec_timer = NULL;
-  if (s_state != VoiceStateRecording) {
+  if (!prv_is_capturing_state(s_state)) {
     return;
   }
   s_elapsed_sec++;
@@ -170,6 +177,17 @@ static void prv_sec_tick_cb(void *context) {
     s_obs.on_meter_updated((uint8_t)(s_level_env_q8 >> 8), s_peak_hold, s_ui_shade, s_elapsed_sec, s_obs_ctx);
   }
   s_sec_timer = app_timer_register(1000, prv_sec_tick_cb, NULL);
+}
+
+static void prv_preroll_done_cb(void *context) {
+  (void)context;
+  s_preroll_timer = NULL;
+  if (s_state != VoiceStatePreparing) {
+    return;
+  }
+  // Visual-only transition into active recording: zero vibration, zero mic restart,
+  // zero buffer flush — all pre-roll audio remains seamlessly at the head of the stream.
+  prv_notify_state(VoiceStateRecording);
 }
 
 static void prv_stt_timeout_cb(void *context) {
@@ -187,7 +205,7 @@ static void prv_stt_timeout_cb(void *context) {
 
 static void prv_mic_level_cb(uint8_t level, void *ctx) {
   (void)ctx;
-  if (s_state != VoiceStateRecording) {
+  if (!prv_is_capturing_state(s_state)) {
     return;
   }
   s_level_target = level;
@@ -226,6 +244,8 @@ static void prv_mic_flushed_cb(bool ok, uint16_t chunks_sent, uint16_t dropped, 
 }
 
 static void prv_open_mic_now(void) {
+  // Belt-and-suspenders guard: guarantee no haptic pulse can overlap the live mic.
+  vibes_cancel();
   s_active_round = ++s_round_counter;
   MicaVoiceCodec codec = settings_use_ulaw_codec() ? MicaCodecUlaw8k : MicaCodecAdpcm8k;
   MicTxHandlers handlers = {
@@ -248,15 +268,30 @@ static void prv_open_mic_now(void) {
   s_cancelled = false;
   s_level_rx_ms = prv_now_ms();
   settings_apply_recording_backlight(s_bl_level, true);
-  prv_notify_state(VoiceStateRecording);
+  // Enter ~1 s visual pre-roll while mic is ALREADY live and buffering into the upload stream.
+  prv_notify_state(VoiceStatePreparing);
+  s_preroll_timer = app_timer_register(VOICE_PREROLL_MS, prv_preroll_done_cb, NULL);
   s_sec_timer = app_timer_register(1000, prv_sec_tick_cb, NULL);
   s_level_timer = app_timer_register(VOICE_LEVEL_TICK_MS, prv_level_tick_cb, NULL);
+}
+
+static void prv_vibe_settle_cb(void *context) {
+  (void)context;
+  s_vibe_settle_timer = NULL;
+  if (s_state != VoiceStateProbing) {
+    return;
+  }
+  prv_open_mic_now();
 }
 
 static void prv_resolve_after_probe(void) {
   if (s_probe_timer) {
     app_timer_cancel(s_probe_timer);
     s_probe_timer = NULL;
+  }
+  if (s_vibe_settle_timer) {
+    app_timer_cancel(s_vibe_settle_timer);
+    s_vibe_settle_timer = NULL;
   }
   if (!settings_is_stt_ready()) {
     MICA_LOG_I(VOICE_TAG, "STT not ready -> hand off to system dictation");
@@ -267,12 +302,13 @@ static void prv_resolve_after_probe(void) {
     }
     return;
   }
-  // Fire 35 ms PTT cue immediately before opening mic; the 160 ms MEMS warmup
-  // blanking absorbs both motor impulse and PDM startup transient with zero extra lag.
-  static const uint32_t s_ptt_seg[] = {35};
+  // Fire 35 ms PTT cue BEFORE opening mic and wait VOICE_VIBE_SETTLE_MS (85 ms:
+  // 35 ms drive + 50 ms mechanical ringdown) so zero motor vibration ever enters
+  // the live microphone (v0.3.15 hard lesson).
+  static const uint32_t s_ptt_seg[] = { VOICE_VIBE_CUE_MS };
   const VibePattern pat = { .durations = s_ptt_seg, .num_segments = 1 };
   vibes_enqueue_custom_pattern(pat);
-  prv_open_mic_now();
+  s_vibe_settle_timer = app_timer_register(VOICE_VIBE_SETTLE_MS, prv_vibe_settle_cb, NULL);
 }
 
 static void prv_probe_timeout_cb(void *context) {
@@ -287,14 +323,14 @@ static void prv_probe_timeout_cb(void *context) {
 
 static void prv_on_inbox(DictionaryIterator *iter, void *context) {
   (void)context;
-  if (s_state == VoiceStateProbing) {
+  if (s_state == VoiceStateProbing && !s_vibe_settle_timer) {
     uint32_t ack = 0;
     if (bus_read_u32(iter, MESSAGE_KEY_SYS_QUIET_ACK, &ack)) {
       prv_resolve_after_probe();
       return;
     }
   }
-  if (s_state != VoiceStateRecording && s_state != VoiceStateTranscribing) {
+  if (!prv_is_capturing_state(s_state) && s_state != VoiceStateTranscribing) {
     return;
   }
 
@@ -412,11 +448,12 @@ bool voice_engine_start(bool engage_quiet) {
 }
 
 void voice_engine_finish(void) {
-  if (s_state != VoiceStateRecording) {
+  if (!prv_is_capturing_state(s_state)) {
     return;
   }
-  if (s_sec_timer)   { app_timer_cancel(s_sec_timer);   s_sec_timer = NULL; }
-  if (s_level_timer) { app_timer_cancel(s_level_timer); s_level_timer = NULL; }
+  if (s_preroll_timer) { app_timer_cancel(s_preroll_timer); s_preroll_timer = NULL; }
+  if (s_sec_timer)     { app_timer_cancel(s_sec_timer);     s_sec_timer = NULL; }
+  if (s_level_timer)   { app_timer_cancel(s_level_timer);   s_level_timer = NULL; }
   prv_reset_meters();
   mic_tx_finish();
   settings_apply_backlight(true);

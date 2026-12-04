@@ -325,8 +325,8 @@ static void prv_hdr_draw(Layer *layer, GContext *ctx) {
 
   const char *badge = "OK";
   if (vst == VoiceStateRecording) badge = "TX REC";
+  else if (vst == VoiceStatePreparing || vst == VoiceStateProbing) badge = "PREP";
   else if (vst == VoiceStateTranscribing) badge = "STT";
-  else if (vst == VoiceStateProbing) badge = "PREP";
   else if (chat_session_is_busy(cw->session)) badge = "RX AI";
 
   char left[28];
@@ -504,7 +504,7 @@ static void prv_select_click(ClickRecognizerRef rec, void *ctx) {
   (void)rec;
   ChatWin *cw = (ChatWin *)ctx;
   MicaVoiceState vst = voice_engine_state();
-  if (vst == VoiceStateRecording) {
+  if (vst == VoiceStatePreparing || vst == VoiceStateRecording) {
     voice_engine_finish();
     return;
   }

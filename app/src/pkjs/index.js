@@ -100,7 +100,8 @@ function onShowConfiguration() {
         forensic: forensic.getClayPayload(),
         presets: {
             openai: presets.OPENAI_SERVICES,
-            stt: presets.STT_SERVICES
+            stt: presets.STT_SERVICES,
+            llmDefaults: presets.LLM_DEFAULTS
         }
     };
     Pebble.openURL(clay.generateUrl());

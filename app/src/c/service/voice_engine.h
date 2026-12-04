@@ -3,9 +3,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// Timing constants (tunable in one place; verified by host tests).
+#define VOICE_VIBE_CUE_MS          35U   // Tactile PTT confirmation pulse BEFORE mic opens
+#define VOICE_VIBE_SETTLE_MS       85U   // 35 ms motor drive + 50 ms mechanical ringdown before mic open
+#define VOICE_PREROLL_MS           1000U // ~1 s "Preparing..." pre-roll window while mic is ALREADY live
+#define VOICE_MAX_DURATION_SEC     15U   // Total capture cap (includes the 1 s pre-roll window)
+
 typedef enum {
   VoiceStateIdle = 0,
   VoiceStateProbing,
+  VoiceStatePreparing,
   VoiceStateRecording,
   VoiceStateTranscribing,
 } MicaVoiceState;

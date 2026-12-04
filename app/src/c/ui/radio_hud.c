@@ -5,7 +5,7 @@
 #include "../core/fonts.h"
 
 GColor radio_hud_surface_color(MicaVoiceState state, uint8_t ui_shade) {
-  if (state == VoiceStateRecording && ui_shade >= 1) {
+  if ((state == VoiceStatePreparing || state == VoiceStateRecording) && ui_shade >= 1) {
     return GColorWhite;
   }
   return GColorLightGray;
@@ -60,10 +60,10 @@ void radio_hud_draw_status_strip(GContext *ctx,
   const char *left_badge;
   if (state == VoiceStateRecording) {
     left_badge = "TX ON";
+  } else if (state == VoiceStatePreparing || state == VoiceStateProbing) {
+    left_badge = "PREP";
   } else if (state == VoiceStateTranscribing) {
     left_badge = "RX";
-  } else if (state == VoiceStateProbing) {
-    left_badge = "PREP";
   } else {
     left_badge = (standby_phase % 2 == 0) ? "TX/RX" : "RX ·";
   }
@@ -76,6 +76,8 @@ void radio_hud_draw_status_strip(GContext *ctx,
   bool mid_inverted = false;
   if (state == VoiceStateRecording) {
     snprintf(mid_buf, sizeof(mid_buf), "REC %ds", (int)elapsed_sec);
+  } else if (state == VoiceStatePreparing) {
+    snprintf(mid_buf, sizeof(mid_buf), "WAIT");
   } else if (state == VoiceStateTranscribing) {
     snprintf(mid_buf, sizeof(mid_buf), "STT");
   } else if (state == VoiceStateProbing) {
@@ -104,7 +106,7 @@ void radio_hud_draw_status_strip(GContext *ctx,
   // 5 stepped RF/battery signal bars
   const BatteryChargeState bat = battery_state_service_peek();
   int lit_bars = 0;
-  if (state == VoiceStateRecording) {
+  if (state == VoiceStateRecording || state == VoiceStatePreparing) {
     lit_bars = 5;
   } else if (state == VoiceStateTranscribing) {
     lit_bars = 3 + (scan_pos % 2);
@@ -169,7 +171,7 @@ void radio_hud_draw_smeter(GContext *ctx,
   int scan_a = -1;
   int scan_b = -1;
 
-  if (state == VoiceStateRecording) {
+  if (state == VoiceStatePreparing || state == VoiceStateRecording) {
     lit_segs = (env * seg_count + 127) / 255;
     if (env >= 14 && lit_segs < 1) lit_segs = 1;
     if (lit_segs > seg_count) lit_segs = seg_count;
@@ -234,13 +236,15 @@ void radio_hud_draw_bottom_bar(GContext *ctx,
       mic_acc.size.w >= 40 && mic_acc.size.h >= 16;
 #endif
 
-  if (state == VoiceStateRecording && has_mic_acc) {
+  if ((state == VoiceStatePreparing || state == VoiceStateRecording) && has_mic_acc) {
     const GRect acc_pill = GRect(mic_acc.origin.x + 4, mic_acc.origin.y + 3,
                                  mic_acc.size.w - 10, mic_acc.size.h - 6);
     graphics_context_set_fill_color(ctx, GColorBlack);
     graphics_fill_rect(ctx, acc_pill, 5, GCornersAll);
     graphics_context_set_text_color(ctx, GColorWhite);
-    const char *acc_label = zh ? "短按发送·取消" : "SEL:SEND·BK";
+    const char *acc_label = (state == VoiceStatePreparing)
+        ? (zh ? "准备录音·取消" : "PREP·CANCEL")
+        : (zh ? "短按发送·取消" : "SEL:SEND·BK");
     graphics_draw_text(ctx, acc_label, ptt_font,
         GRect(acc_pill.origin.x + 2, acc_pill.origin.y + 5, acc_pill.size.w - 4, acc_pill.size.h - 4),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
@@ -255,6 +259,8 @@ void radio_hud_draw_bottom_bar(GContext *ctx,
   const char *ptt_label;
   if (state == VoiceStateRecording) {
     ptt_label = zh ? "短按发送 · 返回取消" : "SELECT: SEND · BACK: CANCEL";
+  } else if (state == VoiceStatePreparing) {
+    ptt_label = zh ? "正在准备录音 · 取消" : "PREPARING · CANCEL";
   } else if (state == VoiceStateTranscribing) {
     ptt_label = zh ? "正在识别 · 返回取消" : "TRANSCRIBING · BACK: CANCEL";
   } else if (state == VoiceStateProbing) {

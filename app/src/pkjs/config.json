@@ -102,6 +102,11 @@
         "defaultValue": "claude-sonnet-4-5"
       },
       {
+        "type": "text",
+        "id": "LLM_MODEL_PICKER",
+        "defaultValue": ""
+      },
+      {
         "type": "select",
         "messageKey": "reply_lang",
         "id": "reply_lang",

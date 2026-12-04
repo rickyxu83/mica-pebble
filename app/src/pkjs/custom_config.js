@@ -112,7 +112,28 @@ module.exports = function() {
             '.mica-btn-subtle{background:#f3f4f6 !important;color:#1f2937 !important;border-color:#e5e7eb !important;}' +
             '.mica-log-box{width:100%;box-sizing:border-box;margin-top:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;' +
             'font-size:11px;line-height:1.45;background:#18181b;color:#e5e7eb;padding:10px;border:none;' +
-            'border-radius:9px;resize:vertical;}';
+            'border-radius:9px;resize:vertical;}' +
+            '.mica-model-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}' +
+            '.mica-model-btn{display:inline-flex;align-items:center;gap:4px;padding:6px 11px !important;' +
+            'border-radius:8px !important;font-size:12px !important;font-weight:600 !important;' +
+            'text-transform:none !important;letter-spacing:0 !important;' +
+            'background:#f3f4f6 !important;color:#18181b !important;border:1px solid #d1d5db !important;' +
+            'cursor:pointer;width:auto !important;min-width:0 !important;height:auto !important;line-height:1.3 !important;margin:0 !important;}' +
+            '.mica-model-btn:disabled{opacity:0.55;cursor:default;}' +
+            '.mica-model-status{font-size:12px;color:#4b5563;line-height:1.4;flex:1;min-width:120px;}' +
+            '.mica-model-panel{margin-top:8px;border:1px solid #e5e7eb;border-radius:10px;background:#f8f9fa;padding:8px;box-sizing:border-box;}' +
+            '.mica-model-search{width:100%;box-sizing:border-box;padding:7px 9px;margin-bottom:6px;' +
+            'border:1px solid #d1d5db;border-radius:7px;background:#ffffff;color:#111827;font-size:12px;}' +
+            '.mica-model-list{max-height:210px;overflow-y:auto;-webkit-overflow-scrolling:touch;' +
+            'display:flex;flex-direction:column;gap:4px;}' +
+            '.mica-model-opt{display:block;width:100% !important;min-width:0 !important;margin:0 !important;' +
+            'box-sizing:border-box !important;text-align:left !important;padding:7px 9px !important;' +
+            'border-radius:7px !important;border:1px solid #e5e7eb !important;background:#ffffff !important;' +
+            'color:#111827 !important;font-family:ui-monospace,SFMono-Regular,Menlo,monospace !important;' +
+            'font-size:12px !important;font-weight:500 !important;text-transform:none !important;' +
+            'letter-spacing:0 !important;cursor:pointer;height:auto !important;' +
+            'line-height:1.35 !important;word-break:break-all;}' +
+            '.mica-model-opt.is-selected{background:#18181b !important;color:#ffffff !important;border-color:#18181b !important;}';
         var st = document.createElement('style');
         st.id = 'mica-clay-theme';
         st.textContent = css;
@@ -210,6 +231,296 @@ module.exports = function() {
             }
         } catch (e) {}
         if (onDone) onDone(fallbackCopy(text));
+    }
+
+    var s_fetchedModels = [];
+    var s_fetchingModels = false;
+
+    function trimStr(s) {
+        return String(s === undefined || s === null ? '' : s).replace(/^\s+|\s+$/g, '');
+    }
+
+    function getActiveModelItemId() {
+        var llm = String(getVal('llm_provider', 'gemini'));
+        if (llm === 'openai') return 'llm_openai_model';
+        if (llm === 'claude') return 'llm_claude_model';
+        return 'llm_gemini_model';
+    }
+
+    function buildModelListReq() {
+        var meta = (clayConfig.meta && clayConfig.meta.userData) || {};
+        var openaiMap = (meta.presets && meta.presets.openai) || {};
+        var llmDefs = (meta.presets && meta.presets.llmDefaults) || {};
+        var provider = trimStr(getVal('llm_provider', 'gemini')).toLowerCase() || 'gemini';
+
+        if (provider === 'gemini') {
+            var gKey = trimStr(getVal('llm_gemini_key', ''));
+            if (!gKey) return { error: 'missing_key' };
+            var gBase = trimStr((llmDefs.gemini && llmDefs.gemini.baseUrl) || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+            return {
+                error: null,
+                provider: 'gemini',
+                url: gBase + '/models?key=' + encodeURIComponent(gKey) + '&pageSize=100',
+                headers: {}
+            };
+        }
+
+        if (provider === 'claude') {
+            var cKey = trimStr(getVal('llm_claude_key', ''));
+            if (!cKey) return { error: 'missing_key' };
+            var cBase = trimStr((llmDefs.claude && llmDefs.claude.baseUrl) || 'https://api.anthropic.com/v1/messages')
+                .replace(/\/+$/, '').replace(/\/messages$/i, '');
+            return {
+                error: null,
+                provider: 'claude',
+                url: cBase + '/models',
+                headers: {
+                    'x-api-key': cKey,
+                    'anthropic-version': '2023-06-01',
+                    'anthropic-dangerous-direct-browser-access': 'true'
+                }
+            };
+        }
+
+        var svcKey = trimStr(getVal('llm_openai_service', 'deepseek')).toLowerCase() || 'deepseek';
+        var svc = openaiMap[svcKey] || { baseUrl: '', requiresCustomEndpoint: (svcKey === 'custom' || svcKey === 'ollama' || svcKey === 'lmstudio') };
+        var oaKey = trimStr(getVal('llm_openai_key', ''));
+        var allowBlankKey = !!svc.requiresCustomEndpoint;
+        if (!oaKey && !allowBlankKey) return { error: 'missing_key' };
+        var customUrl = trimStr(getVal('llm_openai_base_url', ''));
+        var effBase = (allowBlankKey && customUrl) ? customUrl : (customUrl || trimStr(svc.baseUrl));
+        if (!effBase) return { error: 'missing_base_url' };
+        var cleanBase = effBase.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+        var url = /\/models$/i.test(cleanBase) ? cleanBase : (cleanBase + '/models');
+        var headers = {};
+        if (oaKey) headers.Authorization = 'Bearer ' + oaKey;
+        return { error: null, provider: 'openai', url: url, headers: headers };
+    }
+
+    function parseModelListResp(provider, rawText) {
+        var json;
+        try {
+            json = JSON.parse(String(rawText || ''));
+        } catch (e) {
+            return { error: 'invalid_json', models: [] };
+        }
+        if (!json || typeof json !== 'object') return { error: 'invalid_json', models: [] };
+        var models = [];
+        var seen = {};
+        function addId(id) {
+            var c = trimStr(id);
+            if (!c || seen[c]) return;
+            seen[c] = true;
+            models.push(c);
+        }
+        if (provider === 'gemini') {
+            if (!Array.isArray(json.models)) return { error: 'unexpected_schema', models: [] };
+            for (var i = 0; i < json.models.length; i++) {
+                var gm = json.models[i];
+                if (!gm || typeof gm.name !== 'string') continue;
+                var m = gm.supportedGenerationMethods;
+                if (!Array.isArray(m) || m.indexOf('generateContent') < 0) continue;
+                addId(gm.name.replace(/^models\//, ''));
+            }
+        } else {
+            if (!Array.isArray(json.data)) return { error: 'unexpected_schema', models: [] };
+            for (var j = 0; j < json.data.length; j++) {
+                var it = json.data[j];
+                if (it && typeof it.id === 'string') addId(it.id);
+            }
+        }
+        if (models.length === 0) return { error: 'empty_list', models: [] };
+        return { error: null, models: models };
+    }
+
+    function renderModelOptions(filterText) {
+        if (typeof document === 'undefined') return;
+        var listEl = document.getElementById('mica-model-list');
+        if (!listEl) return;
+        var q = trimStr(filterText).toLowerCase();
+        var curModel = trimStr(getVal(getActiveModelItemId(), ''));
+        var html = '';
+        var shown = 0;
+        for (var i = 0; i < s_fetchedModels.length; i++) {
+            var id = s_fetchedModels[i];
+            if (q && id.toLowerCase().indexOf(q) < 0) continue;
+            var selCls = (id === curModel) ? ' is-selected' : '';
+            html += '<button type="button" class="mica-model-opt' + selCls + '" data-model-id="' + esc(id) + '">' + esc(id) + '</button>';
+            shown++;
+        }
+        if (shown === 0) {
+            html = '<div style="font-size:12px;color:#6b7280;padding:6px 4px;">' +
+                (isZh() ? '无匹配模型，可直接在上方手动输入' : 'No matching models; type manually above') + '</div>';
+        }
+        listEl.innerHTML = html;
+        var btns = listEl.querySelectorAll('.mica-model-opt');
+        for (var b = 0; b < btns.length; b++) {
+            (function(btn) {
+                btn.addEventListener('click', function() {
+                    var picked = btn.getAttribute('data-model-id');
+                    if (!picked) return;
+                    var target = clayConfig.getItemById(getActiveModelItemId());
+                    if (target && typeof target.set === 'function') {
+                        target.set(picked);
+                    }
+                    setStatus('mica-model-status', (isZh() ? '已填入：' : 'Selected: ') + picked, false);
+                    var searchEl = document.getElementById('mica-model-search');
+                    renderModelOptions(searchEl ? searchEl.value : '');
+                });
+            })(btns[b]);
+        }
+    }
+
+    function fetchModelList() {
+        if (s_fetchingModels) return;
+        var zh = isZh();
+        var req = buildModelListReq();
+        if (req.error === 'missing_key') {
+            setStatus('mica-model-status', zh ? '请先填写 API 密钥' : 'Enter API key first', true);
+            return;
+        }
+        if (req.error === 'missing_base_url') {
+            setStatus('mica-model-status', zh ? '请先填写 API 地址' : 'Enter Base URL first', true);
+            return;
+        }
+        if (typeof XMLHttpRequest === 'undefined') {
+            setStatus('mica-model-status', zh ? '当前环境不支持网络请求' : 'Network request unavailable', true);
+            return;
+        }
+
+        s_fetchingModels = true;
+        var btn = (typeof document !== 'undefined') ? document.getElementById('mica-fetch-models') : null;
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = zh ? '拉取中…' : 'Loading…';
+        }
+        setStatus('mica-model-status', zh ? '正在查询可用模型…' : 'Fetching models…', false);
+
+        var xhr = new XMLHttpRequest();
+        var done = false;
+        function finishBtn() {
+            s_fetchingModels = false;
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = zh ? '↻ 刷新列表' : '↻ Refresh List';
+            }
+        }
+        var timer = setTimeout(function() {
+            if (done) return;
+            done = true;
+            try { xhr.abort(); } catch (e) {}
+            finishBtn();
+            setStatus('mica-model-status', zh ? '请求超时，可继续手动输入模型名' : 'Request timed out; manual input still works', true);
+        }, 12000);
+
+        try {
+            xhr.open('GET', req.url, true);
+            xhr.timeout = 12000;
+            var hKeys = Object.keys(req.headers || {});
+            for (var i = 0; i < hKeys.length; i++) {
+                xhr.setRequestHeader(hKeys[i], req.headers[hKeys[i]]);
+            }
+        } catch (openErr) {
+            clearTimeout(timer);
+            done = true;
+            finishBtn();
+            setStatus('mica-model-status', zh ? '请求地址无效' : 'Invalid endpoint URL', true);
+            return;
+        }
+
+        xhr.onload = function() {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            finishBtn();
+            if (xhr.status === 401 || xhr.status === 403) {
+                setStatus('mica-model-status', zh ? '鉴权失败 (' + xhr.status + ')，请检查 API 密钥' : 'Auth failed (' + xhr.status + '); check API key', true);
+                return;
+            }
+            if (xhr.status === 404 || xhr.status === 405) {
+                setStatus('mica-model-status', zh ? '该端点不支持 /models，请手动输入' : 'Endpoint lacks /models; enter manually', true);
+                return;
+            }
+            if (xhr.status < 200 || xhr.status >= 300) {
+                setStatus('mica-model-status', (zh ? '拉取失败 HTTP ' : 'Fetch failed HTTP ') + xhr.status, true);
+                return;
+            }
+            var parsed = parseModelListResp(req.provider, xhr.responseText);
+            if (parsed.error) {
+                setStatus('mica-model-status', zh ? '未返回可用模型列表，可手动输入' : 'No compatible models returned; enter manually', true);
+                return;
+            }
+            s_fetchedModels = parsed.models;
+            setStatus('mica-model-status', zh ? ('已获取 ' + s_fetchedModels.length + ' 个模型，点选填入') : (s_fetchedModels.length + ' models loaded; tap to fill'), false);
+            if (typeof document !== 'undefined') {
+                var panel = document.getElementById('mica-model-panel');
+                var search = document.getElementById('mica-model-search');
+                if (panel) panel.style.display = 'block';
+                if (search) {
+                    search.value = '';
+                    search.style.display = s_fetchedModels.length > 10 ? 'block' : 'none';
+                }
+            }
+            renderModelOptions('');
+        };
+
+        xhr.onerror = function() {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            finishBtn();
+            setStatus('mica-model-status', zh ? '网络失败或接口不支持跨域 /models，请手动输入' : 'Network/CORS error; manual input still works', true);
+        };
+
+        xhr.ontimeout = function() {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            finishBtn();
+            setStatus('mica-model-status', zh ? '请求超时，可继续手动输入模型名' : 'Request timed out; enter manually', true);
+        };
+
+        try {
+            xhr.send(null);
+        } catch (sendErr) {
+            clearTimeout(timer);
+            done = true;
+            finishBtn();
+            setStatus('mica-model-status', zh ? '发送请求失败' : 'Failed to send request', true);
+        }
+    }
+
+    function renderModelPicker(resetList) {
+        var item = clayConfig.getItemById('LLM_MODEL_PICKER');
+        if (!item) return;
+        if (resetList) {
+            s_fetchedModels = [];
+        }
+        var zh = isZh();
+        var html = '<div class="mica-model-bar">' +
+            '<button type="button" id="mica-fetch-models" class="mica-model-btn">' +
+            (zh ? '↻ 刷新列表' : '↻ Refresh List') + '</button>' +
+            '<span id="mica-model-status" class="mica-model-status">' +
+            (zh ? '点刷新拉取可用模型，也可直接手动输入' : 'Refresh to pick a model, or type manually') +
+            '</span></div>' +
+            '<div id="mica-model-panel" class="mica-model-panel" style="display:none;">' +
+            '<input type="text" id="mica-model-search" class="mica-model-search" style="display:none;" placeholder="' +
+            (zh ? '筛选模型名称…' : 'Filter models…') + '">' +
+            '<div id="mica-model-list" class="mica-model-list"></div></div>';
+        setHtml(item, html);
+
+        if (typeof document !== 'undefined') {
+            var btn = document.getElementById('mica-fetch-models');
+            if (btn) {
+                btn.addEventListener('click', fetchModelList);
+            }
+            var search = document.getElementById('mica-model-search');
+            if (search) {
+                search.addEventListener('input', function() {
+                    renderModelOptions(search.value);
+                });
+            }
+        }
     }
 
     function updateVisibility() {
@@ -572,6 +883,7 @@ module.exports = function() {
         applyLocalization();
         updateVisibility();
         updateSttBanner();
+        renderModelPicker(true);
         renderForensicAndDiag();
 
         var watchIds = [
@@ -586,6 +898,9 @@ module.exports = function() {
                         if (id === 'llm_openai_service') applyOpenAiPreset();
                         updateVisibility();
                         updateSttBanner();
+                        if (id === 'llm_provider' || id === 'llm_openai_service' || id === 'ui_lang') {
+                            renderModelPicker(id !== 'ui_lang');
+                        }
                     });
                 }
             })(watchIds[i]);
