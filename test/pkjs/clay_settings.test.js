@@ -113,19 +113,20 @@ assert.strictEqual(mock.items.llm_gemini_key.visible, false);
 assert.strictEqual(mock.items.llm_claude_key.visible, false);
 assert.strictEqual(mock.items.forensic_enabled.visible, false);
 
-// CRITICAL: FORENSIC_VIEWER & DIAG_VIEWER must remain VISIBLE even when show_tools=false if data exists!
-assert.strictEqual(mock.items.FORENSIC_VIEWER.visible, true);
-assert.strictEqual(mock.items.DIAG_VIEWER.visible, true);
+// Card 4 (Forensics & Diagnostics) is collapsed by default when show_tools=false
+assert.strictEqual(mock.items.FORENSIC_VIEWER.visible, false);
+assert.strictEqual(mock.items.DIAG_VIEWER.visible, false);
 
 // Official Clay item.set() API must be used for text components
 assert.ok(mock.items.STT_STATUS_BANNER.setCalls >= 1);
 assert.ok(mock.items.FORENSIC_VIEWER.setCalls >= 1);
 assert.ok(mock.items.DIAG_VIEWER.setCalls >= 1);
 
-// Live STT banner reflects groq ready
+// Live STT banner reflects groq ready with instrument pill styling
 assert.ok(mock.items.STT_STATUS_BANNER.get().indexOf('已启用手表直录') >= 0);
+assert.ok(mock.items.STT_STATUS_BANNER.get().indexOf('mica-pill-ok') >= 0);
 
-// Forensic viewer renders audio, explicit play, share/save, copy base64, and LAN upload
+// Forensic viewer preserves all 4 export paths (play, share/save, copy base64, LAN upload)
 var fHtml = mock.items.FORENSIC_VIEWER.get();
 assert.ok(fHtml.indexOf('<audio id="mica-wav-audio"') >= 0);
 assert.ok(fHtml.indexOf('id="mica-play-wav"') >= 0);
@@ -141,9 +142,11 @@ assert.ok(dHtml.indexOf('id="mica-copy-diag"') >= 0);
 assert.ok(dHtml.indexOf('id="mica-share-diag"') >= 0);
 assert.ok(dHtml.indexOf('<textarea id="mica-diag-box"') >= 0);
 
-// Toggle show_tools -> reveals advanced toggles
+// Toggle show_tools -> expands advanced toggles AND forensic + diagnostics viewers
 mock.items.show_tools.set(true);
 mock.items.show_tools.trigger('change');
 assert.strictEqual(mock.items.forensic_enabled.visible, true);
+assert.strictEqual(mock.items.FORENSIC_VIEWER.visible, true);
+assert.strictEqual(mock.items.DIAG_VIEWER.visible, true);
 
 console.log('clay_settings.test.js passed');

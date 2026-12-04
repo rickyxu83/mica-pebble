@@ -21,8 +21,8 @@
 static HomeWindow *s_home = NULL;
 static MicaBusHandle s_prompt_handle = MICA_BUS_INVALID_HANDLE;
 
-static void prv_submit_prompt(const char *prompt) {
-  chat_window_push(0, prompt);
+static void prv_submit_prompt(const char *prompt, uint32_t chat_timeout_ms) {
+  chat_window_push(chat_timeout_ms, prompt);
 }
 
 static void prv_open_brief(void) {
@@ -59,7 +59,7 @@ static void prv_on_phone_prompt(DictionaryIterator *iter, void *ctx) {
 }
 
 static void prv_init(void) {
-  MICA_LOG_I(APP_TAG, "Mica v0.4.0 init");
+  MICA_LOG_I(APP_TAG, "Mica v0.4.1 init");
   bus_init();
   settings_init();
   app_touch_navigation_enable(true);
@@ -75,23 +75,23 @@ static void prv_init(void) {
     return;
   }
 
-  if (launch_reason() == APP_LAUNCH_QUICK_LAUNCH) {
-    uint8_t ql = settings_get()->quick_launch;
-    if (ql == MicaQuickLaunchConverseTimeout) {
-      chat_window_push(QUICK_LAUNCH_TIMEOUT_MS, NULL);
-      return;
-    } else if (ql == MicaQuickLaunchConverse) {
-      chat_window_push(0, NULL);
-      return;
-    }
-  }
-
   MicaHomeDelegates delegates = {
     .on_open_channel = prv_on_open_channel,
     .on_submit_prompt = prv_submit_prompt,
     .peek_next_alarm = schedule_peek_next_alarm,
   };
   s_home = home_window_create(&delegates);
+
+  // Quick Launch voice mode starts directly on the Walkie-Talkie Radio LCD
+  // (in-place S-Meter, never an empty blank ChatWindow) and forwards timeout to chat.
+  if (launch_reason() == APP_LAUNCH_QUICK_LAUNCH) {
+    uint8_t ql = settings_get()->quick_launch;
+    if (ql == MicaQuickLaunchConverseTimeout) {
+      home_window_request_auto_voice(s_home, QUICK_LAUNCH_TIMEOUT_MS);
+    } else if (ql == MicaQuickLaunchConverse) {
+      home_window_request_auto_voice(s_home, 0);
+    }
+  }
   home_window_push(s_home);
 }
 

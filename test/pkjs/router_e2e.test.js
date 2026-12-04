@@ -88,7 +88,32 @@ router.handlePrompt('今日简报', '', {
         }, function(aErr) {
             assert.strictEqual(aErr, null);
             assert.strictEqual(aiPromptCaptured, '请解释一下什么是量子计算？');
-            console.log('router_e2e.test.js passed');
+
+            // 5. Daily brief with NO AI key & empty health snapshot returns friendly missing-key reply
+            var briefSent = [];
+            config.update({ ui_lang: '1', llm_provider: 'gemini', llm_gemini_key: '' });
+            router.handlePrompt('今日简报', 't126', {
+                transport: { send: function(m) { briefSent.push(m); } },
+                watchRpc: {
+                    fetchHealthSnapshot: function(cb) { cb(new Error('timeout'), null); }
+                }
+            }, function(bErr, bOut) {
+                assert.ok(bErr && bErr.message === 'missing_api_key');
+                assert.strictEqual(bOut, '请先在手机 Mica 设置页填写 AI API 密钥。');
+                assert.ok(briefSent.some(function(m) { return m.CHAT_CHUNK && m.CHAT_CHUNK.indexOf('AI API 密钥') >= 0; }));
+                assert.ok(briefSent.some(function(m) { return m.CHAT_DONE === 1; }));
+
+                // Also verify cloud OpenAI preset (DeepSeek) with empty key returns friendly missing_api_key
+                config.update({ llm_provider: 'openai', llm_openai_service: 'deepseek', llm_openai_key: '' });
+                router.handlePrompt('今日简报', 't127', {
+                    transport: { send: function() {} },
+                    watchRpc: { fetchHealthSnapshot: function(cb) { cb(null, null); } }
+                }, function(dErr, dOut) {
+                    assert.ok(dErr && dErr.message === 'missing_api_key');
+                    assert.strictEqual(dOut, '请先在手机 Mica 设置页填写 AI API 密钥。');
+                    console.log('router_e2e.test.js passed');
+                });
+            });
         });
     });
 });

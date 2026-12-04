@@ -16,6 +16,9 @@ static char s_pending_csv[96];
 static uint8_t s_retries = 0;
 
 static int32_t prv_sum_metric(HealthMetric metric, time_t start, time_t end) {
+  if (start >= end) {
+    return -1;
+  }
   if (!(health_service_metric_accessible(metric, start, end) & HealthServiceAccessibilityMaskAvailable)) {
     return -1;
   }
@@ -38,6 +41,9 @@ static void prv_collect_csv(char *dst, size_t cap) {
   time_t day_start = time_start_of_today();
   time_t sleep_start = day_start - 12 * 3600;
   time_t sleep_end = day_start + 12 * 3600;
+  if (sleep_end > now) {
+    sleep_end = now;
+  }
 
   int32_t steps = prv_sum_metric(HealthMetricStepCount, day_start, now);
   int32_t sleep_s = prv_sum_metric(HealthMetricSleepSeconds, sleep_start, sleep_end);
@@ -46,8 +52,9 @@ static void prv_collect_csv(char *dst, size_t cap) {
   int32_t restful_m = restful_s >= 0 ? (restful_s / 60) : -1;
   int32_t cur_hr = prv_peek_hr(true);
   int32_t rest_hr = -1;
-  if (health_service_metric_accessible(HealthMetricHeartRateBPM, sleep_start, sleep_end) &
-      HealthServiceAccessibilityMaskAvailable) {
+  if (sleep_start < sleep_end &&
+      (health_service_metric_accessible(HealthMetricHeartRateBPM, sleep_start, sleep_end) &
+       HealthServiceAccessibilityMaskAvailable)) {
     HealthValue r = health_service_aggregate_averaged(HealthMetricHeartRateBPM, sleep_start, sleep_end,
         HealthAggregationMin, HealthServiceTimeScopeOnce);
     if (r > 0) rest_hr = (int32_t)r;

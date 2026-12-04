@@ -86,10 +86,26 @@ static void test_rgb_colors(void) {
   assert(settings_rgb_for_color(MicaBacklightRed, 0) == 0x000000U);
 }
 
+static void test_idle_exit_policy(void) {
+  // Standby home top + voice idle + Clay closed -> honors exact configured seconds
+  assert(settings_idle_exit_delay_ms(30, true, true, false) == 30000U);
+  assert(settings_idle_exit_delay_ms(15, true, true, false) == 15000U);
+  assert(settings_idle_exit_delay_ms(60, true, true, false) == 60000U);
+  // Setting = 0 (off) -> never arms
+  assert(settings_idle_exit_delay_ms(0, true, true, false) == 0U);
+  // Any sub-window (list, menu, chat, brief) -> never arms
+  assert(settings_idle_exit_delay_ms(30, false, true, false) == 0U);
+  // Voice active (recording/probing/transcribing) -> never arms
+  assert(settings_idle_exit_delay_ms(30, true, false, false) == 0U);
+  // Clay config page open on phone -> never arms
+  assert(settings_idle_exit_delay_ms(30, true, true, true) == 0U);
+}
+
 int main(void) {
   test_defaults_and_sanitize();
   test_record_pack_unpack();
   test_rgb_colors();
-  printf("C host tests passed (settings + persist checksum + rgb)\n");
+  test_idle_exit_policy();
+  printf("C host tests passed (settings + persist checksum + rgb + idle-exit policy)\n");
   return 0;
 }

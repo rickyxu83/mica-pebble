@@ -1,15 +1,16 @@
 'use strict';
 
-// Data-driven Clay UI controller for Mica v0.4.0.
+// Data-driven Clay UI controller for Mica v0.4.1.
+// Pure presentation layer: zero changes to config keys, defaults, or persistence.
 // Presets are injected from core/presets.js via clay.meta.userData (single source of truth).
 module.exports = function() {
     var clayConfig = this;
 
     var EN_LABELS = {
-        H_AI: '1. AI Brain',
-        H_STT: '2. Speech-to-Text (STT)',
-        H_WATCH: '3. Watch Experience',
-        H_TOOLS: '4. Memory, Forensics & Diagnostics',
+        H_AI: 'AI Brain',
+        H_STT: 'Speech-to-Text',
+        H_WATCH: 'Watch Experience',
+        H_TOOLS: 'Forensics & Diagnostics',
         llm_provider: 'AI Provider',
         llm_openai_service: 'OpenAI-Compatible Preset',
         llm_gemini_key: 'Gemini API Key',
@@ -27,17 +28,17 @@ module.exports = function() {
         stt_model: 'STT Model (optional)',
         stt_language: 'Transcription Language',
         stt_prompt: 'Custom Hotwords (blank recommended)',
-        stt_codec_ulaw: 'Experimental HD Codec (8kHz u-law)',
+        stt_codec_ulaw: 'HD Codec (8kHz u-law)',
         backlight_mode: 'Backlight Mode',
         backlight_color: 'Backlight Color',
         theme_color: 'Theme Accent',
-        idle_exit_sec: 'Idle Auto-Exit',
+        idle_exit_sec: 'Standby Auto-Exit',
         quick_launch: 'Quick Launch',
         alarm_vibe: 'Alarm Vibration',
         timer_vibe: 'Timer Vibration',
         quiet_listen: 'Quiet Time While Listening',
         confirm_transcripts: 'Confirm System Dictation',
-        show_tools: 'Show Advanced & Forensic Tools',
+        show_tools: 'Expand Memory, Forensics & Logs',
         user_memory: 'Assistant Memory',
         location_enabled: 'Allow Location (Local Weather)',
         forensic_enabled: 'WAV Forensic Capture (last 3)',
@@ -46,10 +47,77 @@ module.exports = function() {
         clear_diag: 'Clear Diagnostics on Save'
     };
 
-    var ADVANCED_TOGGLE_IDS = [
+    var ADVANCED_IDS = [
         'user_memory', 'location_enabled', 'forensic_enabled', 'forensic_upload_url',
-        'diag_enabled', 'clear_diag'
+        'diag_enabled', 'clear_diag', 'FORENSIC_VIEWER', 'DIAG_VIEWER'
     ];
+
+    function injectThemeCss() {
+        if (typeof document === 'undefined' || !document.head) return;
+        if (document.getElementById('mica-clay-theme')) return;
+        var css =
+            'html,body{background:#f2f3f5 !important;color:#111827 !important;' +
+            'font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif !important;' +
+            '-webkit-font-smoothing:antialiased;margin:0;padding:0 0 28px 0;}' +
+            'form{max-width:520px;margin:0 auto;padding:8px 14px 20px 14px;box-sizing:border-box;}' +
+            'form > .component-heading{padding:14px 4px 6px 4px !important;margin:0 !important;}' +
+            'form > .component-heading h1,form > .component-heading header{' +
+            'font-size:22px !important;font-weight:700 !important;letter-spacing:-0.02em;color:#111827 !important;' +
+            'text-transform:none !important;margin:0 !important;}' +
+            '.section{background:#ffffff !important;border:1px solid #e5e7eb !important;border-radius:14px !important;' +
+            'margin:12px 0 !important;padding:4px 16px 6px 16px !important;' +
+            'box-shadow:0 1px 2px rgba(17,24,39,0.04) !important;}' +
+            '.section .component{border:none !important;border-bottom:1px solid #f1f3f5 !important;' +
+            'padding:11px 0 !important;margin:0 !important;background:transparent !important;}' +
+            '.section .component:last-child{border-bottom:none !important;}' +
+            '.section .item,.section .component label{border-color:#f1f3f5 !important;}' +
+            '.section .component-heading{border-bottom:1px solid #eceef2 !important;padding:12px 0 9px 0 !important;}' +
+            '.section .component-heading h1,.section .component-heading h2,.section .component-heading header{' +
+            'font-size:13px !important;font-weight:700 !important;letter-spacing:0.04em;color:#18181b !important;' +
+            'text-transform:none !important;margin:0 !important;padding-left:9px;border-left:3px solid #18181b;}' +
+            '.section .label,.component-select .label,.component-input .label,.component-toggle .label{' +
+            'color:#374151 !important;font-size:14px !important;font-weight:500 !important;}' +
+            '.component-select .value{color:#111827 !important;font-size:14px !important;font-weight:600 !important;}' +
+            '.component-select .value:after{border-top-color:#18181b !important;}' +
+            '.component-input .input{margin-top:6px !important;}' +
+            '.component-input input{background:#f7f8fa !important;color:#111827 !important;' +
+            'border:1px solid #e5e7eb !important;border-radius:9px !important;padding:9px 11px !important;' +
+            'font-size:14px !important;box-sizing:border-box !important;}' +
+            '.component-input input:focus{border-color:#18181b !important;background:#ffffff !important;outline:none !important;}' +
+            '.component-toggle .graphic .slide{background:#d1d5db !important;}' +
+            '.component-toggle .graphic .marker{background:#ffffff !important;box-shadow:0 1px 3px rgba(0,0,0,0.22) !important;}' +
+            '.component-toggle input:checked + .graphic .slide{background:#18181b !important;}' +
+            '.component-toggle input:checked + .graphic .marker{background:#ffffff !important;}' +
+            '.component-text{color:#4b5563 !important;font-size:13px !important;}' +
+            '.component-submit{padding:14px 0 4px 0 !important;background:transparent !important;}' +
+            '.component-submit button,.component-submit input[type="submit"]{' +
+            'width:100% !important;max-width:none !important;background:#18181b !important;color:#ffffff !important;' +
+            'border:none !important;border-radius:12px !important;height:46px !important;line-height:46px !important;' +
+            'font-size:15px !important;font-weight:600 !important;letter-spacing:0.02em;padding:0 16px !important;' +
+            'box-shadow:0 2px 6px rgba(24,24,27,0.16) !important;cursor:pointer;}' +
+            '.mica-pill{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:10px;' +
+            'font-size:13px;font-weight:600;line-height:1.3;}' +
+            '.mica-pill-ok{background:#ecfdf5;color:#166534;border:1px solid #bbf7d0;}' +
+            '.mica-pill-idle{background:#f3f4f6;color:#4b5563;border:1px solid #e5e7eb;}' +
+            '.mica-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;}' +
+            '.mica-card-box{background:#f8f9fa;border:1px solid #e5e7eb;border-radius:10px;padding:10px 12px;' +
+            'font-size:12px;line-height:1.55;color:#1f2937;word-break:break-all;box-sizing:border-box;width:100%;}' +
+            '.mica-card-box strong{color:#111827 !important;}' +
+            '.mica-meta{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#4b5563;}' +
+            '.mica-btn-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;width:100%;box-sizing:border-box;}' +
+            '.mica-btn{display:block;width:100% !important;min-width:0 !important;max-width:none !important;margin:0 !important;' +
+            'box-sizing:border-box !important;padding:8px 6px !important;border-radius:8px !important;font-size:12px !important;' +
+            'font-weight:600 !important;cursor:pointer;text-align:center;border:1px solid #d1d5db !important;background:#ffffff !important;color:#111827 !important;height:auto !important;line-height:1.3 !important;}' +
+            '.mica-btn-primary{background:#18181b !important;color:#ffffff !important;border-color:#18181b !important;}' +
+            '.mica-btn-subtle{background:#f3f4f6 !important;color:#1f2937 !important;border-color:#e5e7eb !important;}' +
+            '.mica-log-box{width:100%;box-sizing:border-box;margin-top:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;' +
+            'font-size:11px;line-height:1.45;background:#18181b;color:#e5e7eb;padding:10px;border:none;' +
+            'border-radius:9px;resize:vertical;}';
+        var st = document.createElement('style');
+        st.id = 'mica-clay-theme';
+        st.textContent = css;
+        document.head.appendChild(st);
+    }
 
     function esc(s) {
         return String(s === undefined || s === null ? '' : s)
@@ -107,7 +175,7 @@ module.exports = function() {
         if (typeof document === 'undefined') return;
         var el = document.getElementById(id);
         if (!el) return;
-        el.style.color = isErr ? '#c00' : '#137333';
+        el.style.color = isErr ? '#b91c1c' : '#166534';
         el.textContent = msg;
     }
 
@@ -145,7 +213,6 @@ module.exports = function() {
     }
 
     function updateVisibility() {
-        var meta = (clayConfig.meta && clayConfig.meta.userData) || {};
         var llm = String(getVal('llm_provider', 'gemini'));
         var oaSvc = String(getVal('llm_openai_service', 'deepseek'));
         var needCustomOa = (oaSvc === 'custom' || oaSvc === 'ollama' || oaSvc === 'lmstudio');
@@ -164,16 +231,11 @@ module.exports = function() {
         setVis('stt_base_url', sttProv === 'custom' || showTools);
         setVis('stt_model', sttProv === 'custom' || showTools);
 
-        for (var i = 0; i < ADVANCED_TOGGLE_IDS.length; i++) {
-            setVis(ADVANCED_TOGGLE_IDS[i], showTools);
+        // Card 4 (Memory, Forensics & Diagnostics) stays cleanly collapsed by default;
+        // toggling show_tools expands all advanced controls + WAV & log viewers together.
+        for (var i = 0; i < ADVANCED_IDS.length; i++) {
+            setVis(ADVANCED_IDS[i], showTools);
         }
-
-        // Always reveal Forensic & Diagnostics viewers when enabled OR when persisted data exists,
-        // so real-device users never have to hunt for a collapsed toggle to export WAVs or logs.
-        var hasForensic = !!(meta.forensic && meta.forensic.count > 0);
-        var hasDiag = !!(meta.diagnosticsReport && meta.diagnosticsReport !== '(no diagnostic events)');
-        setVis('FORENSIC_VIEWER', showTools || !!getVal('forensic_enabled', false) || hasForensic);
-        setVis('DIAG_VIEWER', showTools || !!getVal('diag_enabled', false) || hasDiag);
     }
 
     function updateSttBanner() {
@@ -195,10 +257,11 @@ module.exports = function() {
         }
         var zh = isZh();
         var badge = ready
-            ? (zh ? '● 已启用手表直录 STT（' + sttProv + '）' : '● Watch Mic STT Ready (' + sttProv + ')')
-            : (zh ? '○ 未配置 STT，将自动回退系统听写' : '○ STT unconfigured — using System Dictation');
-        setHtml(banner, '<div style="padding:6px 8px;border-radius:4px;font-weight:bold;background:' +
-            (ready ? '#e6f4ea;color:#137333' : '#f1f3f4;color:#555') + ';">' + esc(badge) + '</div>');
+            ? (zh ? '已启用手表直录 STT · ' + sttProv : 'Watch Mic STT Ready · ' + sttProv)
+            : (zh ? '未配置 STT · 将自动使用系统听写' : 'STT unconfigured · System Dictation');
+        var dotColor = ready ? '#16a34a' : '#9ca3af';
+        var pillClass = ready ? 'mica-pill mica-pill-ok' : 'mica-pill mica-pill-idle';
+        setHtml(banner, '<div class="' + pillClass + '"><span class="mica-dot" style="background:' + dotColor + ';"></span><span>' + esc(badge) + '</span></div>');
     }
 
     function applyOpenAiPreset() {
@@ -241,7 +304,7 @@ module.exports = function() {
             audioEl.src = blobUrl;
         }
 
-        // 1. Explicit Play button with WebAudio fallback (reliable in iOS WKWebView & Android WebView)
+        // 1. Play WAV (Blob URL <audio> + WebAudio fallback)
         var playBtn = document.getElementById('mica-play-wav');
         if (playBtn) {
             playBtn.addEventListener('click', function() {
@@ -289,7 +352,7 @@ module.exports = function() {
             });
         }
 
-        // 2. Native Share Sheet (iOS/Android) -> Blob download fallback
+        // 2. Native Share Sheet -> Blob download fallback
         var shareBtn = document.getElementById('mica-share-wav');
         if (shareBtn) {
             shareBtn.addEventListener('click', function() {
@@ -321,13 +384,13 @@ module.exports = function() {
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
-                setStatus('mica-wav-status', zh ? '已触发下载；若手机 WebView 拦截下载，请点「复制 WAV Base64」或「上传到局域网」' : 'Download triggered; if WebView blocks downloads, use Copy Base64 or LAN Upload', false);
+                setStatus('mica-wav-status', zh ? '已触发下载；若 WebView 拦截，请点「复制 Base64」或「上传局域网」' : 'Download triggered; if blocked, use Copy Base64 or LAN Upload', false);
             } catch (e) {
-                setStatus('mica-wav-status', zh ? '下载受限，请用「复制 WAV Base64」或「上传到局域网」' : 'Download blocked; use Copy Base64 or LAN Upload', true);
+                setStatus('mica-wav-status', zh ? '下载受限，请用「复制 Base64」或「上传局域网」' : 'Download blocked; use Copy Base64 or LAN Upload', true);
             }
         }
 
-        // 3. Copy WAV Base64 + reveal selectable textarea (100% WebView-proof)
+        // 3. Copy WAV Base64 + reveal selectable textarea
         var copyWavBtn = document.getElementById('mica-copy-wav');
         var wavBox = document.getElementById('mica-wav-b64');
         if (copyWavBtn) {
@@ -347,20 +410,20 @@ module.exports = function() {
             });
         }
 
-        // 4. On-demand LAN upload straight from Settings page
+        // 4. On-demand LAN upload
         var upBtn = document.getElementById('mica-upload-wav');
         if (upBtn) {
             upBtn.addEventListener('click', function() {
                 var url = String(getVal('forensic_upload_url', '') || '').replace(/^\s+|\s+$/g, '');
                 if (!url) {
-                    setStatus('mica-wav-status', zh ? '请先在上方填写「局域网取证上报地址」（如 http://192.168.x.x:8787/mica-wav）' : 'Enter LAN Forensic Upload URL above first', true);
+                    setStatus('mica-wav-status', zh ? '请先在上方填写局域网取证上报地址' : 'Enter LAN Forensic Upload URL above first', true);
                     return;
                 }
                 if (!bytes || typeof XMLHttpRequest === 'undefined') {
                     setStatus('mica-wav-status', zh ? '无法构造上传请求' : 'Upload unavailable', true);
                     return;
                 }
-                setStatus('mica-wav-status', zh ? '正在上传到 ' + url + ' …' : 'Uploading...', false);
+                setStatus('mica-wav-status', zh ? '正在上传…' : 'Uploading...', false);
                 var xhr = new XMLHttpRequest();
                 xhr.open('POST', url, true);
                 xhr.timeout = 8000;
@@ -369,13 +432,13 @@ module.exports = function() {
                 if (metaB64) xhr.setRequestHeader('X-Mica-Meta', metaB64);
                 xhr.onload = function() {
                     if (xhr.status >= 200 && xhr.status < 300) {
-                        setStatus('mica-wav-status', zh ? '已上传到电脑 ✓ (' + bytes.length + ' B)' : 'Uploaded to LAN receiver ✓', false);
+                        setStatus('mica-wav-status', zh ? '已上传到局域网 ✓ (' + bytes.length + ' B)' : 'Uploaded ✓', false);
                     } else {
                         setStatus('mica-wav-status', (zh ? '上传失败 HTTP ' : 'Upload failed HTTP ') + xhr.status, true);
                     }
                 };
                 xhr.onerror = function() {
-                    setStatus('mica-wav-status', zh ? '连接失败：请确认电脑已启动 forensic_receiver.py 且与手机同局域网' : 'Connection failed; check LAN receiver', true);
+                    setStatus('mica-wav-status', zh ? '连接失败，请确认 forensic_receiver.py 已启动' : 'Connection failed; check LAN receiver', true);
                 };
                 xhr.ontimeout = function() {
                     setStatus('mica-wav-status', zh ? '上传超时（8s）' : 'Upload timed out', true);
@@ -394,42 +457,43 @@ module.exports = function() {
             if (fp && fp.latest && fp.latest.meta) {
                 var m = fp.latest.meta;
                 var spTxt = (m.speechPct !== undefined) ? (' sp=' + esc(m.speechPct) + '%') : '';
-                var provTxt = m.provider ? (' | ' + esc(m.provider) + (m.model ? '/' + esc(m.model) : '')) : '';
-                var html = '<div style="font-size:12px;line-height:1.5;word-break:break-all;padding:8px;background:#f7f7f8;color:#111;border:1px solid #ddd;border-radius:6px;">' +
-                    '<strong>' + (zh ? '最新取证 WAV' : 'Latest Forensic WAV') + ' (Round #' + esc(m.round) + ')</strong>' + provTxt + '<br>' +
-                    'codec=' + esc(m.codec) + ' | wav=' + esc(m.wavMs) + 'ms / wall=' + esc(m.wallMs) + 'ms (ratio ' + esc(m.ratio) + ')<br>' +
-                    'rx=' + esc(m.rxChunks) + '/' + esc(m.expectedChunks) + ' drop=' + esc(m.watchDropped) +
-                    ' miss=' + esc((m.missingSeqs || []).length) + ' crcErr=' + esc(m.crcErrors) + '<br>' +
-                    'rms=' + esc(m.rmsDb) + 'dBFS peak=' + esc(m.peak) + ' clip=' + esc(m.clippedSamples) +
-                    ' snr=' + esc(m.snrDb) + 'dB' + spTxt + '<br>' +
-                    'result=' + esc(m.transcript || m.error || '(pending)') + '<br>';
+                var provTxt = m.provider ? (' · ' + esc(m.provider)) : '';
+                var html = '<div class="mica-card-box">' +
+                    '<div style="font-weight:700;color:#111827;margin-bottom:4px;">' +
+                    (zh ? '最新取证 WAV' : 'Latest Forensic WAV') + ' #' + esc(m.round) + provTxt + '</div>' +
+                    '<div class="mica-meta">' +
+                    esc(m.codec) + ' · ' + esc(m.wavMs) + 'ms/' + esc(m.wallMs) + 'ms (' + esc(m.ratio) + ') · ' +
+                    'rx ' + esc(m.rxChunks) + '/' + esc(m.expectedChunks) + ' miss ' + esc((m.missingSeqs || []).length) + '<br>' +
+                    'rms ' + esc(m.rmsDb) + 'dBFS · peak ' + esc(m.peak) + ' · snr ' + esc(m.snrDb) + 'dB' + spTxt +
+                    '</div>' +
+                    '<div style="margin-top:4px;color:#111827;"><strong>' + (zh ? '转写：' : 'Text: ') + '</strong>' +
+                    esc(m.transcript || m.error || '(pending)') + '</div>';
                 if (fp.latest.wavBase64) {
                     var dataUri = 'data:audio/wav;base64,' + fp.latest.wavBase64;
-                    html += '<audio id="mica-wav-audio" controls preload="auto" style="width:100%;margin:8px 0;" src="' + dataUri + '"></audio>' +
-                        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">' +
-                        '<button type="button" id="mica-play-wav" style="padding:6px 10px;background:#137333;color:#fff;border:none;border-radius:4px;font-size:12px;cursor:pointer;">' +
+                    html += '<audio id="mica-wav-audio" controls preload="auto" style="width:100%;margin:8px 0 2px 0;" src="' + dataUri + '"></audio>' +
+                        '<div class="mica-btn-grid">' +
+                        '<button type="button" id="mica-play-wav" class="mica-btn mica-btn-primary">' +
                         (zh ? '▶ 播放 WAV' : '▶ Play WAV') + '</button>' +
-                        '<button type="button" id="mica-share-wav" style="padding:6px 10px;background:#1a73e8;color:#fff;border:none;border-radius:4px;font-size:12px;cursor:pointer;">' +
-                        (zh ? '分享 / 保存 WAV' : 'Share / Save WAV') + ' (' + esc(fp.latest.wavBytesLen) + ' B)</button>' +
-                        '<button type="button" id="mica-copy-wav" style="padding:6px 10px;background:#444;color:#fff;border:none;border-radius:4px;font-size:12px;cursor:pointer;">' +
-                        (zh ? '复制 WAV Base64' : 'Copy WAV Base64') + '</button>' +
-                        '<button type="button" id="mica-upload-wav" style="padding:6px 10px;background:#6b46c1;color:#fff;border:none;border-radius:4px;font-size:12px;cursor:pointer;">' +
-                        (zh ? '上传到局域网' : 'Upload to LAN') + '</button>' +
+                        '<button type="button" id="mica-share-wav" class="mica-btn">' +
+                        (zh ? '分享 / 保存' : 'Share / Save') + '</button>' +
+                        '<button type="button" id="mica-copy-wav" class="mica-btn mica-btn-subtle">' +
+                        (zh ? '复制 Base64' : 'Copy Base64') + '</button>' +
+                        '<button type="button" id="mica-upload-wav" class="mica-btn mica-btn-subtle">' +
+                        (zh ? '上传局域网' : 'LAN Upload') + '</button>' +
                         '</div>' +
                         '<div id="mica-wav-status" style="margin-top:6px;font-size:11px;min-height:14px;"></div>' +
-                        '<textarea id="mica-wav-b64" readonly rows="3" style="display:none;width:100%;box-sizing:border-box;margin-top:4px;font-family:monospace;font-size:10px;background:#111;color:#eee;padding:4px;"></textarea>';
+                        '<textarea id="mica-wav-b64" readonly rows="3" class="mica-log-box" style="display:none;"></textarea>';
                 } else {
-                    html += '<div style="margin-top:6px;color:#b00;">' +
-                        (zh ? 'WAV 超过内嵌体积上限（>8秒），请配置上方局域网取证上报地址自动导出完整文件。' : 'WAV exceeded inline limit (>8s); configure LAN Forensic Upload URL.') +
+                    html += '<div style="margin-top:6px;color:#b91c1c;">' +
+                        (zh ? 'WAV 超过内嵌体积上限（>8秒），请用局域网取证上报导出。' : 'WAV exceeded inline limit (>8s); use LAN upload.') +
                         '</div>';
                 }
                 if (fp.history && fp.history.length > 1) {
-                    html += '<div style="margin-top:8px;padding-top:6px;border-top:1px solid #ddd;font-size:11px;color:#444;"><strong>' +
-                        (zh ? '最近 3 轮摘要：' : 'Last 3 rounds:') + '</strong><br>';
+                    html += '<div class="mica-meta" style="margin-top:8px;padding-top:6px;border-top:1px solid #e5e7eb;">' +
+                        '<strong>' + (zh ? '最近 3 轮：' : 'Recent:') + '</strong><br>';
                     for (var hi = fp.history.length - 1; hi >= 0; hi--) {
                         var hm = fp.history[hi];
                         html += '#' + esc(hm.round) + ' ' + esc(hm.wavMs) + 'ms rms=' + esc(hm.rmsDb) +
-                            ' peak=' + esc(hm.peak) + ' miss=' + esc((hm.missingSeqs || []).length) +
                             ' → ' + esc(hm.transcript || hm.error || '-') + '<br>';
                     }
                     html += '</div>';
@@ -438,9 +502,9 @@ module.exports = function() {
                 setHtml(fItem, html);
                 bindForensicActions(fp, zh);
             } else {
-                setHtml(fItem, '<div style="font-size:12px;color:#666;padding:6px 0;">' +
-                    (zh ? '开启「录音取证模式」并录音后，重新打开设置页即可在此播放、分享保存、复制 Base64 或上传到局域网。' :
-                          'Enable WAV Forensic Capture and record once, then reopen Settings to play, share, copy Base64, or upload the WAV.') +
+                setHtml(fItem, '<div style="font-size:12px;color:#6b7280;">' +
+                    (zh ? '开启「录音取证模式」并录音后，重开设置页即可播放、分享保存、复制 Base64 或上传局域网。' :
+                          'Enable WAV Forensic Capture and record once, then reopen Settings to inspect or export the WAV.') +
                     '</div>');
             }
         }
@@ -449,22 +513,19 @@ module.exports = function() {
         if (dItem) {
             var report = meta.diagnosticsReport || '';
             if (report && report !== '(no diagnostic events)') {
-                var diagHtml = '<div style="font-size:12px;">' +
-                    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px;">' +
-                    '<button type="button" id="mica-copy-diag" ' +
-                    'style="padding:6px 12px;background:#1a73e8;color:#fff;border:none;border-radius:4px;font-size:12px;font-weight:bold;cursor:pointer;">' +
+                var diagHtml = '<div class="mica-card-box">' +
+                    '<div class="mica-btn-grid" style="margin-top:0;">' +
+                    '<button type="button" id="mica-copy-diag" class="mica-btn mica-btn-primary">' +
                     (zh ? '一键复制全部日志' : 'Copy All Logs') + '</button>' +
-                    '<button type="button" id="mica-share-diag" ' +
-                    'style="padding:6px 10px;background:#333;color:#fff;border:none;border-radius:4px;font-size:12px;cursor:pointer;">' +
-                    (zh ? '分享 / 导出日志' : 'Share / Export Logs') + '</button>' +
+                    '<button type="button" id="mica-share-diag" class="mica-btn">' +
+                    (zh ? '分享 / 导出日志' : 'Share Logs') + '</button>' +
                     '</div>' +
-                    '<div id="mica-diag-status" style="margin-bottom:4px;font-size:11px;min-height:14px;"></div>' +
-                    '<textarea id="mica-diag-box" readonly rows="10" ' +
-                    'style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;line-height:1.4;background:#111;color:#eee;padding:8px;border:1px solid #333;border-radius:4px;resize:vertical;">' +
+                    '<div id="mica-diag-status" style="margin-top:6px;font-size:11px;min-height:14px;"></div>' +
+                    '<textarea id="mica-diag-box" readonly rows="8" class="mica-log-box">' +
                     esc(report) + '</textarea></div>';
                 setHtml(dItem, diagHtml);
             } else {
-                setHtml(dItem, '<div style="font-size:12px;color:#666;">' +
+                setHtml(dItem, '<div style="font-size:12px;color:#6b7280;">' +
                     (zh ? '暂无诊断日志（开启上方「诊断日志」后将自动记录）。' : 'No diagnostic events yet.') + '</div>');
             }
         }
@@ -481,7 +542,7 @@ module.exports = function() {
                     copyText(meta.diagnosticsReport, function(ok) {
                         setStatus('mica-diag-status',
                             ok ? (zh ? '已复制全部日志 ✓' : 'Copied all logs ✓')
-                               : (zh ? '已选中下方日志框，请长按复制' : 'Log box selected; tap Copy'),
+                               : (zh ? '已选中日志框，请长按复制' : 'Log box selected; tap Copy'),
                             !ok);
                     });
                 });
@@ -497,7 +558,7 @@ module.exports = function() {
                     }
                     copyText(meta.diagnosticsReport, function(ok) {
                         setStatus('mica-diag-status',
-                            ok ? (zh ? '当前 WebView 不支持分享，已自动复制到剪贴板 ✓' : 'Share unavailable; copied to clipboard ✓')
+                            ok ? (zh ? '已自动复制到剪贴板 ✓' : 'Copied to clipboard ✓')
                                : (zh ? '请全选下方日志框复制' : 'Select log box below to copy'),
                             !ok);
                     });
@@ -507,6 +568,7 @@ module.exports = function() {
     }
 
     clayConfig.on(clayConfig.EVENTS.AFTER_BUILD, function() {
+        injectThemeCss();
         applyLocalization();
         updateVisibility();
         updateSttBanner();
@@ -514,8 +576,7 @@ module.exports = function() {
 
         var watchIds = [
             'llm_provider', 'llm_openai_service', 'stt_provider', 'stt_api_key',
-            'stt_base_url', 'llm_gemini_key', 'show_tools', 'forensic_enabled',
-            'diag_enabled', 'ui_lang'
+            'stt_base_url', 'llm_gemini_key', 'show_tools', 'ui_lang'
         ];
         for (var i = 0; i < watchIds.length; i++) {
             (function(id) {

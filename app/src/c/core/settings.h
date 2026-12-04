@@ -71,8 +71,14 @@ void settings_sanitize(MicaSettings *s);
 void settings_pack_record(const MicaSettings *src, MicaSettingsRecord *rec);
 bool settings_unpack_record(const MicaSettingsRecord *rec, MicaSettings *out);
 uint32_t settings_rgb_for_color(MicaBacklightColor color, uint8_t intensity);
+uint32_t settings_idle_exit_delay_ms(uint16_t idle_exit_sec,
+                                     bool is_home_top,
+                                     bool voice_idle,
+                                     bool config_open);
 
 #ifndef MICA_HOST_TEST
+typedef void (*MicaSettingsChangedCb)(void *ctx);
+
 void settings_init(void);
 void settings_deinit(void);
 
@@ -81,6 +87,9 @@ bool settings_is_zh(void);
 bool settings_is_stt_ready(void);
 bool settings_is_quiet_listen(void);
 bool settings_use_ulaw_codec(void);
+bool settings_is_config_open(void);
+void settings_clear_config_open(void);
+void settings_set_change_cb(MicaSettingsChangedCb cb, void *ctx);
 
 void settings_apply_backlight(bool preview_interaction);
 void settings_apply_recording_backlight(uint8_t intensity, bool enable_now);

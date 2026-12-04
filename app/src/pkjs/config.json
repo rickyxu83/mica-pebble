@@ -1,7 +1,7 @@
 [
   {
     "type": "heading",
-    "defaultValue": "Mica v0.4"
+    "defaultValue": "Mica"
   },
   {
     "type": "section",
@@ -9,7 +9,7 @@
       {
         "type": "heading",
         "id": "H_AI",
-        "defaultValue": "1. AI 大脑"
+        "defaultValue": "AI 大脑"
       },
       {
         "type": "select",
@@ -140,7 +140,7 @@
       {
         "type": "heading",
         "id": "H_STT",
-        "defaultValue": "2. 语音识别（STT）"
+        "defaultValue": "语音识别"
       },
       {
         "type": "text",
@@ -217,7 +217,7 @@
       {
         "type": "heading",
         "id": "H_WATCH",
-        "defaultValue": "3. 手表体验"
+        "defaultValue": "手表体验"
       },
       {
         "type": "select",
@@ -336,7 +336,7 @@
       {
         "type": "heading",
         "id": "H_TOOLS",
-        "defaultValue": "4. 记忆、取证与诊断"
+        "defaultValue": "取证与诊断"
       },
       {
         "type": "toggle",

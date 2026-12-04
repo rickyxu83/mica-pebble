@@ -93,6 +93,8 @@ function handleInbox(data) {
 }
 
 function onShowConfiguration() {
+    // Notify watch BEFORE opening Clay WebView so idle auto-exit pauses immediately.
+    transport.send({ SYS_CONFIG_STATE: 1 });
     clay.meta.userData = {
         diagnosticsReport: diagnostics.formatReport(8000),
         forensic: forensic.getClayPayload(),
@@ -102,9 +104,6 @@ function onShowConfiguration() {
         }
     };
     Pebble.openURL(clay.generateUrl());
-    setTimeout(function() {
-        transport.send({ SYS_CONFIG_STATE: 1 });
-    }, 100);
 }
 
 function onWebviewClosed(e) {

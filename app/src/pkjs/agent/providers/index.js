@@ -1,6 +1,7 @@
 'use strict';
 
 var config = require('../../core/config');
+var presets = require('../../core/presets');
 var diagnostics = require('../../core/diagnostics');
 var gemini = require('./gemini');
 var openai = require('./openai');
@@ -8,7 +9,9 @@ var anthropic = require('./anthropic');
 
 function generate(opts, callback) {
     var llm = config.resolveLlm();
-    if (!llm.apiKey && llm.provider !== 'openai') {
+    var allowBlankKey = (llm.provider === 'openai') &&
+        presets.getOpenAiService(llm.service).requiresCustomEndpoint;
+    if (!llm.apiKey && !allowBlankKey) {
         callback(new Error('missing_api_key'), null);
         return;
     }

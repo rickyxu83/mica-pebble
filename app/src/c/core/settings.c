@@ -120,6 +120,16 @@ uint32_t settings_rgb_for_color(MicaBacklightColor color, uint8_t intensity) {
   }
 }
 
+uint32_t settings_idle_exit_delay_ms(uint16_t idle_exit_sec,
+                                     bool is_home_top,
+                                     bool voice_idle,
+                                     bool config_open) {
+  if (!is_home_top || !voice_idle || config_open || idle_exit_sec == 0) {
+    return 0;
+  }
+  return (uint32_t)idle_exit_sec * 1000U;
+}
+
 #ifndef MICA_HOST_TEST
 #include "bus.h"
 
@@ -128,6 +138,15 @@ static MicaBusHandle s_bus_handle = MICA_BUS_INVALID_HANDLE;
 static bool s_bl_applied = false;
 static uint8_t s_bl_last_mode = 0;
 static uint8_t s_bl_last_color = 0;
+static bool s_config_open = false;
+static MicaSettingsChangedCb s_change_cb = NULL;
+static void *s_change_ctx = NULL;
+
+static void prv_notify_changed(void) {
+  if (s_change_cb) {
+    s_change_cb(s_change_ctx);
+  }
+}
 
 static void prv_save(void) {
   MicaSettingsRecord rec;
@@ -169,6 +188,16 @@ static void prv_on_did_focus(bool in_focus) {
 
 static void prv_on_inbox(DictionaryIterator *iter, void *context) {
   (void)context;
+  bool cfg_state_changed = false;
+  bool cfg_open = false;
+  if (bus_read_bool(iter, MESSAGE_KEY_SYS_CONFIG_STATE, &cfg_open)) {
+    if (s_config_open != cfg_open) {
+      s_config_open = cfg_open;
+      cfg_state_changed = true;
+    }
+    MICA_LOG_I(CFG_TAG, "config_open=%d", (int)s_config_open);
+  }
+
   MicaSettings next = s_cfg;
   bool any_cfg = false;
   uint32_t u = 0;
@@ -184,6 +213,9 @@ static void prv_on_inbox(DictionaryIterator *iter, void *context) {
   if (bus_read_u32(iter, MESSAGE_KEY_CFG_FLAGS, &u)) { next.flags = (uint16_t)u; any_cfg = true; }
 
   if (!any_cfg) {
+    if (cfg_state_changed) {
+      prv_notify_changed();
+    }
     return;
   }
   settings_sanitize(&next);
@@ -193,9 +225,9 @@ static void prv_on_inbox(DictionaryIterator *iter, void *context) {
   s_cfg = next;
   if (changed) {
     prv_save();
-    MICA_LOG_I(CFG_TAG, "synced lang=%u bl=%u/%u flags=0x%x",
+    MICA_LOG_I(CFG_TAG, "synced lang=%u bl=%u/%u idle=%u flags=0x%x",
         (unsigned)s_cfg.ui_lang, (unsigned)s_cfg.backlight_mode,
-        (unsigned)s_cfg.backlight_color, (unsigned)s_cfg.flags);
+        (unsigned)s_cfg.backlight_color, (unsigned)s_cfg.idle_exit_sec, (unsigned)s_cfg.flags);
   }
   bool preview = false;
   bus_read_bool(iter, MESSAGE_KEY_CFG_APPLY_PREVIEW, &preview);
@@ -204,6 +236,9 @@ static void prv_on_inbox(DictionaryIterator *iter, void *context) {
       s_bl_applied = false;
     }
     settings_apply_backlight(preview);
+  }
+  if (changed || cfg_state_changed) {
+    prv_notify_changed();
   }
 }
 
@@ -256,6 +291,22 @@ bool settings_is_quiet_listen(void) {
 
 bool settings_use_ulaw_codec(void) {
   return (s_cfg.flags & MICA_CFG_FLAG_CODEC_ULAW) != 0;
+}
+
+bool settings_is_config_open(void) {
+  return s_config_open;
+}
+
+void settings_clear_config_open(void) {
+  if (s_config_open) {
+    s_config_open = false;
+    prv_notify_changed();
+  }
+}
+
+void settings_set_change_cb(MicaSettingsChangedCb cb, void *ctx) {
+  s_change_cb = cb;
+  s_change_ctx = ctx;
 }
 
 void settings_apply_backlight(bool preview_interaction) {

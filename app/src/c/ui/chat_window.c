@@ -37,6 +37,7 @@ typedef struct {
 
   char clock_str[8];
   char notice_text[44];
+  char initial_prompt[256];
   AppTimer *notice_timer;
   uint8_t scan_pos;
   int8_t scan_dir;
@@ -74,7 +75,8 @@ static void prv_timeout_fired(void *ctx) {
   ChatWin *cw = (ChatWin *)ctx;
   if (!cw) return;
   cw->timeout_timer = NULL;
-  if (voice_engine_state() == VoiceStateIdle && !chat_session_is_busy(cw->session)) {
+  if (voice_engine_state() == VoiceStateIdle && !chat_session_is_busy(cw->session) &&
+      !settings_is_config_open()) {
     window_stack_pop(true);
   }
 }
@@ -376,7 +378,10 @@ static void prv_drawer_draw(Layer *layer, GContext *ctx) {
 }
 
 static void prv_layout_and_redraw(ChatWin *cw, bool scroll_to_bottom) {
-  if (!cw || !cw->window) return;
+  if (!cw || !cw->window || !cw->scroll_layer || !cw->tape_layer ||
+      !cw->drawer_layer || !cw->hdr_layer) {
+    return;
+  }
   GRect root_b = layer_get_bounds(window_get_root_layer(cw->window));
   bool voice_open = (voice_engine_state() != VoiceStateIdle);
   int16_t bottom_h = voice_open ? CHAT_DRAWER_H : CHAT_FOOTER_H;
@@ -601,6 +606,14 @@ static void prv_load(Window *window) {
   cw->tick_handle = events_tick_timer_service_subscribe_context(SECOND_UNIT, prv_tick, cw);
   time_t now = time(NULL);
   prv_tick(localtime(&now), SECOND_UNIT, cw);
+
+  // Send deferred initial prompt ONLY after all layers exist (fixes CH-04 brief NULL deref).
+  if (cw->initial_prompt[0]) {
+    char prompt_copy[256];
+    snprintf(prompt_copy, sizeof(prompt_copy), "%s", cw->initial_prompt);
+    cw->initial_prompt[0] = '\0';
+    chat_session_send_prompt(cw->session, prompt_copy);
+  }
 }
 
 static void prv_unload(Window *window) {
@@ -634,7 +647,7 @@ void chat_window_push(uint32_t timeout_ms, const char *initial_prompt) {
     .unload = prv_unload,
   });
   if (initial_prompt && initial_prompt[0]) {
-    chat_session_send_prompt(cw->session, initial_prompt);
+    snprintf(cw->initial_prompt, sizeof(cw->initial_prompt), "%s", initial_prompt);
   } else {
     cw->auto_start_voice = true;
   }

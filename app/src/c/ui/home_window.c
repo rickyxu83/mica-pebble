@@ -53,6 +53,8 @@ struct HomeWindow {
   char notice_text[48];
   char *pending_prompt;
   DictationSession *dictation;
+  bool auto_start_voice;
+  uint32_t next_chat_timeout_ms;
 };
 
 static uint64_t prv_now_ms(void) {
@@ -121,19 +123,30 @@ static void prv_idle_fired(void *ctx) {
   HomeWindow *hw = (HomeWindow *)ctx;
   if (!hw) return;
   hw->idle_exit_timer = NULL;
-  if (voice_engine_state() == VoiceStateIdle) {
+  bool is_top = hw->window && (window_stack_get_top_window() == hw->window);
+  if (settings_idle_exit_delay_ms(settings_get()->idle_exit_sec, is_top,
+          voice_engine_state() == VoiceStateIdle, settings_is_config_open()) > 0) {
     window_stack_pop_all(false);
   }
 }
 
 static void prv_idle_arm(HomeWindow *hw) {
   prv_idle_cancel(hw);
-  if (voice_engine_state() != VoiceStateIdle) {
-    return;
+  if (!hw || !hw->window) return;
+  bool is_top = (window_stack_get_top_window() == hw->window);
+  uint32_t delay_ms = settings_idle_exit_delay_ms(settings_get()->idle_exit_sec, is_top,
+      voice_engine_state() == VoiceStateIdle, settings_is_config_open());
+  if (delay_ms > 0) {
+    hw->idle_exit_timer = app_timer_register(delay_ms, prv_idle_fired, hw);
   }
-  uint16_t sec = settings_get()->idle_exit_sec;
-  if (sec > 0) {
-    hw->idle_exit_timer = app_timer_register((uint32_t)sec * 1000U, prv_idle_fired, hw);
+}
+
+static void prv_on_settings_changed(void *ctx) {
+  HomeWindow *hw = (HomeWindow *)ctx;
+  if (!hw) return;
+  prv_idle_arm(hw);
+  if (hw->panel_layer) {
+    layer_mark_dirty(hw->panel_layer);
   }
 }
 
@@ -205,8 +218,10 @@ static void prv_deferred_prompt_cb(void *ctx) {
   if (hw->pending_prompt) {
     char *p = hw->pending_prompt;
     hw->pending_prompt = NULL;
+    uint32_t tmo = hw->next_chat_timeout_ms;
+    hw->next_chat_timeout_ms = 0;
     if (hw->delegates.on_submit_prompt) {
-      hw->delegates.on_submit_prompt(p);
+      hw->delegates.on_submit_prompt(p, tmo);
     }
     free(p);
   }
@@ -436,6 +451,7 @@ static void prv_touch_cb(const TouchEvent *ev, void *ctx) {
   }
   switch (ev->type) {
     case TouchEvent_Touchdown:
+      prv_idle_arm(hw);
       hw->touch_tracking = true;
       hw->touch_moved_far = false;
       hw->touch_down_ms = prv_now_ms();
@@ -480,6 +496,10 @@ static void prv_conn_cb(bool connected, void *ctx) {
   HomeWindow *hw = (HomeWindow *)ctx;
   if (!hw) return;
   hw->bt_connected = connected;
+  if (!connected) {
+    settings_clear_config_open();
+    prv_idle_arm(hw);
+  }
   if (hw->panel_layer) layer_mark_dirty(hw->panel_layer);
 }
 
@@ -503,6 +523,7 @@ static void prv_select_click(ClickRecognizerRef rec, void *ctx) {
   if (voice_engine_state() != VoiceStateIdle) {
     return;
   }
+  prv_idle_arm(hw);
   prv_activate_channel(hw);
 }
 
@@ -510,6 +531,7 @@ static void prv_select_long(ClickRecognizerRef rec, void *ctx) {
   (void)rec;
   HomeWindow *hw = (HomeWindow *)ctx;
   if (voice_engine_state() == VoiceStateIdle) {
+    prv_idle_cancel(hw);
     home_window_show_notice(hw, NULL);
     voice_engine_start(false);
   }
@@ -576,14 +598,22 @@ static void prv_window_appear(Window *window) {
     hw->touch_subscribed = true;
   }
 
+  settings_set_change_cb(prv_on_settings_changed, hw);
   bus_send_u8(MESSAGE_KEY_SYS_READY, 1);
-  prv_idle_arm(hw);
-  prv_anim_start(hw);
+  if (hw->auto_start_voice) {
+    hw->auto_start_voice = false;
+    prv_idle_cancel(hw);
+    voice_engine_start(false);
+  } else {
+    prv_idle_arm(hw);
+    prv_anim_start(hw);
+  }
   layer_mark_dirty(hw->panel_layer);
 }
 
 static void prv_window_disappear(Window *window) {
   HomeWindow *hw = (HomeWindow *)window_get_user_data(window);
+  settings_set_change_cb(NULL, NULL);
   if (voice_engine_state() != VoiceStateIdle) {
     voice_engine_cancel(true);
   }
@@ -630,6 +660,12 @@ HomeWindow *home_window_create(const MicaHomeDelegates *delegates) {
     .disappear = prv_window_disappear,
   });
   return hw;
+}
+
+void home_window_request_auto_voice(HomeWindow *hw, uint32_t chat_timeout_ms) {
+  if (!hw) return;
+  hw->auto_start_voice = true;
+  hw->next_chat_timeout_ms = chat_timeout_ms;
 }
 
 void home_window_push(HomeWindow *hw) {
