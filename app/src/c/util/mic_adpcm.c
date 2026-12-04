@@ -35,6 +35,7 @@
 #define LEVEL_MAX_CEIL 3600
 
 typedef struct {
+  uint16_t capture_seq;
   int16_t pred_before;
   uint8_t step_idx_before;
   uint16_t byte_len;
@@ -74,6 +75,7 @@ typedef struct {
   TxKind tx_kind;
   uint8_t tx_retries;
   uint32_t round_id;
+  uint16_t next_capture_seq;
   uint16_t seq_sent;
   uint32_t dropped_slots;
 
@@ -201,10 +203,22 @@ static void prv_enqueue_active_slot(void) {
     return;
   }
   if (s_cap.ring_count >= s_cap.ring_capacity) {
-    // Ring full (phone BLE stalled): never overwrite ring[ring_head] while it
-    // is in flight, otherwise prv_outbox_sent_cb() would pop a second unsent
-    // slot and corrupt FIFO ordering.
+    // Ring full (phone BLE stalled): pin ring[ring_head] while it is in flight
+    // so ACK/retry never corrupts or double-pops it, and evict the oldest
+    // UNSENT slot pointer (ring_head + 1) so newest live speech is preserved.
     if (s_cap.tx_in_flight && s_cap.tx_kind == TxData) {
+      if (s_cap.ring_capacity >= 2) {
+        const uint8_t cap = s_cap.ring_capacity;
+        AdpcmSlot *victim = s_cap.ring[(s_cap.ring_head + 1) % cap];
+        for (uint8_t k = 1; k + 1 < cap; ++k) {
+          uint8_t dst = (uint8_t)((s_cap.ring_head + k) % cap);
+          uint8_t src = (uint8_t)((s_cap.ring_head + k + 1) % cap);
+          s_cap.ring[dst] = s_cap.ring[src];
+        }
+        uint8_t last = (uint8_t)((s_cap.ring_head + cap - 1) % cap);
+        s_cap.ring[last] = victim;
+        *victim = s_cap.active_slot;
+      }
       s_cap.dropped_slots++;
       s_cap.active_slot_open = false;
       return;
@@ -362,6 +376,7 @@ static void prv_capture_data_cb(const int16_t *samples, size_t sample_count, voi
     abs_sum += (uint32_t)(y3 < 0 ? -y3 : y3);
 
     if (!s_cap.active_slot_open) {
+      s_cap.active_slot.capture_seq = s_cap.next_capture_seq++;
       s_cap.active_slot.pred_before = (int16_t)s_cap.ima_pred;
       s_cap.active_slot.step_idx_before = (uint8_t)s_cap.ima_idx;
       s_cap.active_slot.byte_len = 0;
@@ -457,16 +472,16 @@ static void prv_try_send_next(void) {
   } else if (kind == TxData) {
     const AdpcmSlot *slot = s_cap.ring[s_cap.ring_head];
     static uint8_t s_pkt[ADPCM_PACKET_HEADER_BYTES + ADPCM_CHUNK_MAX_BYTES];
-    uint16_t seq = s_cap.seq_sent;
+    uint16_t seq = slot->capture_seq;
     s_pkt[0] = (uint8_t)(seq & 0xFF);
     s_pkt[1] = (uint8_t)((seq >> 8) & 0xFF);
     s_pkt[2] = (uint8_t)((uint16_t)slot->pred_before & 0xFF);
     s_pkt[3] = (uint8_t)(((uint16_t)slot->pred_before >> 8) & 0xFF);
     s_pkt[4] = slot->step_idx_before;
     memcpy(s_pkt + ADPCM_PACKET_HEADER_BYTES, slot->data, slot->byte_len);
-    if (seq == 0) {
-      BOBBY_LOG(APP_LOG_LEVEL_INFO, "[MIC] first_pkt round=%lu seq=0 pred=%d step_idx=%u bytes=%u",
-          (unsigned long)s_cap.round_id, (int)slot->pred_before,
+    if (s_cap.seq_sent == 0) {
+      BOBBY_LOG(APP_LOG_LEVEL_INFO, "[MIC] first_pkt round=%lu seq=%u pred=%d step_idx=%u bytes=%u",
+          (unsigned long)s_cap.round_id, (unsigned)seq, (int)slot->pred_before,
           (unsigned)slot->step_idx_before, (unsigned)slot->byte_len);
     }
     dict_write_data(iter, MESSAGE_KEY_STT_CAP_DATA, s_pkt, ADPCM_PACKET_HEADER_BYTES + slot->byte_len);

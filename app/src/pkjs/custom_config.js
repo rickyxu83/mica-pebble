@@ -349,7 +349,7 @@ module.exports = function(minified) {
                 'Custom: create an API key with your Whisper-compatible provider and paste it above.')
         };
 
-        function applySttTemplate() {
+        function applySttTemplate(isUserChange) {
             if (!sttProvider) {
                 return;
             }
@@ -363,7 +363,10 @@ module.exports = function(minified) {
                 if (sttKnownModels.indexOf(currentModel) >= 0) {
                     sttModel.set(template.model);
                 }
-            } else if (!template && sttBaseUrl) {
+            } else if (!template && isUserChange && sttBaseUrl) {
+                // Only clear a preset URL when the user actively switches
+                // STT_PROVIDER to 'custom', never on initial page open (e.g.,
+                // when opening Clay just to inspect Backlight settings).
                 var customBase = String(sttBaseUrl.get() || '');
                 if (sttKnownBaseUrls.indexOf(customBase) >= 0) {
                     sttBaseUrl.set('');
@@ -427,7 +430,7 @@ module.exports = function(minified) {
 
         localize();
         applyTemplate();
-        applySttTemplate();
+        applySttTemplate(false);
         updateVisibility();
         provider.on('change', updateVisibility);
         service.on('change', function() {
@@ -436,7 +439,9 @@ module.exports = function(minified) {
         });
         advanced.on('change', updateVisibility);
         if (sttProvider) {
-            sttProvider.on('change', applySttTemplate);
+            sttProvider.on('change', function() {
+                applySttTemplate(true);
+            });
         }
     });
 };

@@ -621,6 +621,100 @@ xhrBehavior = { status: 200, responseText: '{"text":"端点测试"}', lastReques
     assert.ok(contSnr > 28, 'expected continuous multi-packet SNR > 28 dB, got ' + contSnr.toFixed(1));
     assert.strictEqual(decStart.pcm.length, 1280);
     assert.strictEqual(decCont.pcm.length, 1280);
+
+    // ---- 22. v0.3.17: UI_LANGUAGE fallback, soft AGC, excess-silence trim & forensic diagnostics ----
+    // 22a. When STT_LANGUAGE='ui' and LANGUAGE_CODE='' (Auto), derive 'zh'/'en' from UI_LANGUAGE.
+    const prevLangCode = config.getSetting('LANGUAGE_CODE', '');
+    const prevUiLang = config.getSetting('UI_LANGUAGE', '1');
+    config.setSetting('STT_LANGUAGE', 'ui');
+    config.setSetting('LANGUAGE_CODE', '');
+    config.setSetting('UI_LANGUAGE', '1');
+    assert.strictEqual(stt.resolveLanguageHint(), 'zh', 'Chinese UI + Auto LANGUAGE_CODE must send language=zh');
+    assert.ok(stt.resolvePromptHint().includes('闹钟'), 'Chinese UI + Auto LANGUAGE_CODE must use Chinese prompt');
+    config.setSetting('UI_LANGUAGE', '0');
+    assert.strictEqual(stt.resolveLanguageHint(), 'en', 'English UI + Auto LANGUAGE_CODE must send language=en');
+    assert.ok(stt.resolvePromptHint().includes('alarm'), 'English UI + Auto LANGUAGE_CODE must use English prompt');
+    config.setSetting('STT_LANGUAGE', 'auto');
+    assert.strictEqual(stt.resolveLanguageHint(), '', 'STT_LANGUAGE=auto still omits language');
+    config.setSetting('STT_LANGUAGE', 'ui');
+    config.setSetting('LANGUAGE_CODE', prevLangCode);
+    config.setSetting('UI_LANGUAGE', prevUiLang);
+
+    // 22b. Soft peak normalization lifts quiet wrist speech without clipping and caps noise floor.
+    const quietChunk = makeSinePcm(900, 1280); // ~-31 dBFS peak (real wrist MEMS speech)
+    const normRes = stt.normalizePcmChunks([quietChunk], 900, -63);
+    assert.strictEqual(normRes.gain, 10, 'expected 10x (+20 dB) capped gain for 900 peak & -63 dB floor');
+    const normView = new DataView(normRes.chunks[0].buffer);
+    let normPeak = 0, normClip = 0;
+    for (let i = 0; i < 1280; i++) {
+        const a = Math.abs(normView.getInt16(i * 2, true));
+        if (a > normPeak) normPeak = a;
+        if (a >= 32760) normClip++;
+    }
+    assert.ok(normPeak >= 8800 && normPeak <= 9200, 'expected ~9000 scaled peak, got ' + normPeak);
+    assert.strictEqual(normClip, 0, 'normalization must never clip');
+    // Noisy room floor (-40 dBFS) caps gain so floor stays <= -28 dBFS (~3.98x)
+    const noisyNorm = stt.normalizePcmChunks([quietChunk], 900, -40);
+    assert.ok(noisyNorm.gain > 3.9 && noisyNorm.gain < 4.1, 'expected floor-capped ~4x gain, got ' + noisyNorm.gain);
+    // Already loud audio (>= 22000) is untouched
+    const loudNorm = stt.normalizePcmChunks([quietChunk], 25000, -60);
+    assert.strictEqual(loudNorm.gain, 1.0);
+
+    // 22c. Excess-silence trim preserves short clips (<=6 chunks) & internal pauses (e.g. digits 12345678),
+    //      while trimming excess leading/trailing silence (including room noise >18 dB below peak)
+    //      beyond 2 chunks (320 ms) of padding.
+    const short4 = [1, 2, 3, 4].map(n => new Uint8Array([n]));
+    assert.strictEqual(stt.trimExcessSilence(short4, [-65, -40, -40, -65], -68, -40, 2).length, 4, 'short 0.5s clip untouched');
+    // 14 chunks: 4 lead room-noise (-65..-69) + [digit -42, pause -65, digit -43, pause -65, digit -44] + 5 trail room-noise
+    const digitChunks = Array.from({ length: 14 }, (_, i) => new Uint8Array([i]));
+    const digitDbs = [null, -69, -65, -65, -42, -65, -43, -65, -44, -65, -65, -65, -65, -65];
+    const trimmedDigits = stt.trimExcessSilence(digitChunks, digitDbs, -69, -42, 2);
+    // Keeps indices 2..10 (2 pad before 4, all internal pauses 4..8 intact, 2 pad after 8) = 9 chunks
+    assert.strictEqual(trimmedDigits.length, 9);
+    assert.strictEqual(trimmedDigits[0][0], 2);
+    assert.strictEqual(trimmedDigits[8][0], 10);
+
+    // 22d. Forensic diagnostics (opt-in via DIAGNOSTICS_ENABLED): seq gap, duplicate, stale drop & WAV duration
+    const diagnostics = require(path.join(root, 'agent/diagnostics'));
+    diagnostics.clear();
+    config.setSetting('DIAGNOSTICS_ENABLED', false);
+    sentMessages.length = 0;
+    xhrBehavior = { status: 200, responseText: '{"text":"关闭诊断"}', lastRequest: null };
+    pred = 0; idx = 0;
+    const off0 = makeAdpcmPacket(0, 640, 1200);
+    stt.handleCaptureStart({ STT_CAP_START: 8000, STT_ROUND: 15, timestampMs: 1000 });
+    stt.handleCaptureData({ STT_CAP_DATA: off0.pkt, STT_ROUND: 15, timestampMs: 1160 });
+    stt.handleCaptureEnd({ STT_CAP_END: 1, STT_ROUND: 15, timestampMs: 1200 });
+    assert.strictEqual(diagnostics.getEvents().length, 0, 'diagnostics off must record zero forensic events');
+
+    config.setSetting('DIAGNOSTICS_ENABLED', true);
+    diagnostics.clear();
+    sentMessages.length = 0;
+    xhrBehavior = { status: 200, responseText: '{"text":"12345678"}', lastRequest: null };
+    pred = 0; idx = 0;
+    const f0 = makeAdpcmPacket(0, 640, 1200);
+    const f2 = makeAdpcmPacket(2, 640, 1200); // seq 1 missing!
+    stt.handleCaptureStart({ STT_CAP_START: 8000, STT_ROUND: 15, timestampMs: 2000 });
+    stt.handleCaptureData({ STT_CAP_DATA: f0.pkt, STT_ROUND: 15, timestampMs: 2160 });
+    stt.handleCaptureData({ STT_CAP_DATA: f0.pkt, STT_ROUND: 15, timestampMs: 2180 }); // dup
+    stt.handleCaptureData({ STT_CAP_DATA: f2.pkt, STT_ROUND: 99, timestampMs: 2200 }); // stale round
+    stt.handleCaptureData({ STT_CAP_DATA: f2.pkt, STT_ROUND: 15, timestampMs: 2320 });
+    stt.handleCaptureEnd({ STT_CAP_END: 2, STT_ROUND: 15, timestampMs: 2400 });
+    const evs = diagnostics.getEvents();
+    const forensicEv = evs.find(ev => ev.type === 'stt_forensic');
+    const energyEv = evs.find(ev => ev.type === 'stt_energy');
+    const dropEv = evs.find(ev => ev.type === 'stt_drop');
+    assert.ok(forensicEv && forensicEv.detail.includes('rx=2') && forensicEv.detail.includes('seq=0..2') &&
+        forensicEv.detail.includes('contig=0') && forensicEv.detail.includes('miss=1(1)') &&
+        forensicEv.detail.includes('dup=1') && forensicEv.detail.includes('stale=1') &&
+        forensicEv.detail.includes('wavMs=160') && forensicEv.detail.includes('rate=8000'),
+        'unexpected stt_forensic: ' + (forensicEv && forensicEv.detail));
+    assert.ok(energyEv && energyEv.detail.includes('clip=0') && energyEv.detail.includes('gain=') &&
+        energyEv.detail.includes('h0=0:0/0/'),
+        'unexpected stt_energy: ' + (energyEv && energyEv.detail));
+    assert.ok(dropEv && dropEv.detail.includes('data_round_mismatch'),
+        'expected stt_drop for stale round');
+    config.setSetting('DIAGNOSTICS_ENABLED', false);
 }
 
 // ---- Async tail: retry behaviour ----

@@ -59,15 +59,27 @@ var LEVEL_SNR_SPAN_DB = 20.0;
 // with a tap or the 15 s cap instead.
 var ENDPOINT_MIN_SPEECH_CHUNKS = 6;
 var ENDPOINT_SILENCE_MS = 3000;
-// Silence trim is disabled: on quiet speech the adaptive floor can cut
-// whole words off both ends. Upload the full recording instead; the server
-// handles silence robustly. Kept for tests/diagnostics.
+// Excess dead-silence trimmer: keeps >= 2 chunks (~320 ms @ 8 kHz ADPCM) of
+// padding before the first speech chunk and after the last speech chunk, and
+// NEVER trims internal pauses (e.g. between digits "1 2 3 4 5 6 7 8") or short
+// recordings (<= 6 chunks). Kept alongside legacy trimChunksToSpeech for tests.
 var TRIM_PAD_CHUNKS = 0;
 var TRIM_GATE_SLACK_DB = 1.5;
+var EXCESS_SILENCE_PAD_CHUNKS = 2;
+var EXCESS_SILENCE_MIN_CHUNKS = 7;
+// Phone-side linear AGC before WAV upload: Pebble wrist MEMS speech often sits
+// at -35..-42 dBFS RMS even after watch-side +12 dB preamp; monotone/paused
+// short utterances ("测试测试", "12345678") can fall under Whisper's VAD /
+// no_speech_prob floor. Soft peak normalization lifts quiet speech into the
+// -20..-14 dBFS sweet spot with zero clipping and a hard noise-floor ceiling.
+var NORM_TARGET_PEAK = 22000;
+var NORM_MIN_PEAK = 80;
+var NORM_MAX_GAIN = 10.0;
+var NORM_MAX_FLOOR_DB = -28.0;
 var GEMINI_DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 
-var DEFAULT_PROMPT_ZH = '请帮我设置一个五分钟的计时器。明天早上七点提醒我开会。常用词：闹钟、计时器、倒计时、番茄钟、找手机、切歌、暂停、天气、今日简报、提醒';
-var DEFAULT_PROMPT_EN = 'Please set a timer for five minutes. Remind me tomorrow at 7 AM. Common words: alarm, timer, countdown, pomodoro, find my phone, next track, pause, weather, daily brief, reminder';
+var DEFAULT_PROMPT_ZH = '普通话语音转写，含数字、时间与常用指令：闹钟、计时器、倒计时、番茄钟、找手机、切歌、暂停、天气、今日简报、提醒。';
+var DEFAULT_PROMPT_EN = 'Voice transcription including numbers, times, and commands: alarm, timer, countdown, pomodoro, find my phone, next track, pause, weather, daily brief, reminder.';
 var LANGUAGE_NAMES = {
     zh: 'Chinese', en: 'English', ja: 'Japanese', ko: 'Korean',
     yue: 'Cantonese', de: 'German', fr: 'French', es: 'Spanish'
@@ -135,8 +147,18 @@ var s_state = {
     levelPacketsSent: 0,
     captureMode: 'stream',
     capExpectedSeq: 0,
+    capFirstSeq: -1,
+    capLastSeq: -1,
     capMissing: 0,
-    capDupes: 0
+    capMissingList: [],
+    capDupes: 0,
+    capOutOfOrder: 0,
+    capDecodeFail: 0,
+    capStaleDrops: 0,
+    capFirstHdr: '',
+    capLastHdr: '',
+    clippedSamples: 0,
+    chunkSpeechFlags: []
 };
 
 function isLevelTelemetryEnabled() {
@@ -384,6 +406,21 @@ function resolveEndpointUrl(baseUrl) {
  *   ISO code    - forced hint (e.g. 'zh', 'en')
  *   'ui'/empty  - derive from the app's UI language (legacy behaviour)
  */
+function resolveUiPrimaryLanguage() {
+    var code = String(config.getSetting('LANGUAGE_CODE', '') || '').replace(/^\s+|\s+$/g, '');
+    if (code) {
+        var primary = code.split(/[-_]/)[0].toLowerCase();
+        if (/^[a-z]{2,3}$/.test(primary)) {
+            return primary;
+        }
+    }
+    // When AI reply language (LANGUAGE_CODE) is Auto ('') or unset, derive
+    // from the watch UI language toggle (UI_LANGUAGE: '1'=zh default, '0'=en)
+    // so Chinese users always get an explicit 'zh' hint when STT_LANGUAGE='ui'.
+    var uiLang = String(config.getSetting('UI_LANGUAGE', '1'));
+    return uiLang === '0' ? 'en' : 'zh';
+}
+
 function resolveLanguageHint() {
     var mode = String(config.getSetting('STT_LANGUAGE', 'ui') || 'ui')
         .replace(/^\s+|\s+$/g, '').toLowerCase();
@@ -393,12 +430,7 @@ function resolveLanguageHint() {
     if (/^[a-z]{2,3}$/.test(mode) && mode !== 'ui') {
         return mode;
     }
-    var code = String(config.getSetting('LANGUAGE_CODE', '') || '').replace(/^\s+|\s+$/g, '');
-    if (!code) {
-        return '';
-    }
-    var primary = code.split(/[-_]/)[0].toLowerCase();
-    return /^[a-z]{2,3}$/.test(primary) ? primary : '';
+    return resolveUiPrimaryLanguage();
 }
 
 /**
@@ -412,8 +444,7 @@ function resolvePromptHint() {
     if (explicit) {
         return explicit.substring(0, 300);
     }
-    var code = String(config.getSetting('LANGUAGE_CODE', '') || '');
-    var primary = code.split(/[-_]/)[0].toLowerCase();
+    var primary = resolveUiPrimaryLanguage();
     return primary === 'zh' ? DEFAULT_PROMPT_ZH : DEFAULT_PROMPT_EN;
 }
 
@@ -649,7 +680,8 @@ function transcribe(wavBytes, options, callback) {
         ' host=' + (merged.baseUrl ? merged.baseUrl.replace(/^https?:\/\//, '').replace(/\/.*/, '') : '(none)') +
         ' model=' + (merged.model || '(none)') +
         ' key=' + (merged.apiKey ? 'yes' : 'no') +
-        ' lang=' + (merged.language || 'auto'));
+        ' lang=' + (merged.language || 'auto') +
+        ' promptLen=' + (merged.prompt ? merged.prompt.length : 0));
     var maxAttempts = options.maxAttempts || 1;
     var attempt = 0;
     var handle = null;
@@ -683,12 +715,13 @@ function transcribe(wavBytes, options, callback) {
 function accumulatePcmEnergy(data) {
     var view = toUint8Array(data);
     if (!view || view.length < 2) {
-        return {sumSq: 0, samples: 0, peak: 0, zeros: 0};
+        return {sumSq: 0, samples: 0, peak: 0, zeros: 0, clipped: 0};
     }
     var sampleCount = Math.floor(view.length / 2);
     var sumSq = 0;
     var peak = 0;
     var zeros = 0;
+    var clipped = 0;
     for (var i = 0; i + 1 < view.length; i += 2) {
         var sample = view[i] | (view[i + 1] << 8);
         if (sample >= 0x8000) {
@@ -701,10 +734,13 @@ function accumulatePcmEnergy(data) {
             if (mag > peak) {
                 peak = mag;
             }
+            if (mag >= 32760) {
+                clipped++;
+            }
         }
         sumSq += sample * sample;
     }
-    return {sumSq: sumSq, samples: sampleCount, peak: peak, zeros: zeros};
+    return {sumSq: sumSq, samples: sampleCount, peak: peak, zeros: zeros, clipped: clipped};
 }
 
 /**
@@ -761,6 +797,80 @@ function computePcmLevel(data, floorDb) {
  * (null = digital silence). Returns the input untouched when no speech is
  * found. Never produces fewer chunks than the MIN_AUDIO_BYTES floor.
  */
+function trimExcessSilence(chunks, chunkDb, floorDb, maxChunkDb, padChunks) {
+    var pad = typeof padChunks === 'number' && padChunks >= 0 ? padChunks : EXCESS_SILENCE_PAD_CHUNKS;
+    if (!chunks || chunks.length < EXCESS_SILENCE_MIN_CHUNKS || !chunkDb || chunkDb.length !== chunks.length) {
+        return chunks || [];
+    }
+    var baseFloor = typeof floorDb === 'number' ? floorDb : LEVEL_DEFAULT_FLOOR_DB;
+    var gate = baseFloor + LEVEL_SNR_GATE_DB;
+    if (typeof maxChunkDb === 'number' && (maxChunkDb - 18.0) > gate) {
+        gate = maxChunkDb - 18.0;
+    }
+    var first = -1;
+    var last = -1;
+    for (var i = 0; i < chunkDb.length; i++) {
+        var db = chunkDb[i];
+        if (typeof db === 'number' && db > gate) {
+            if (first < 0) first = i;
+            last = i;
+        }
+    }
+    if (first < 0) {
+        return chunks;
+    }
+    var start = Math.max(0, first - pad);
+    var end = Math.min(chunks.length, last + pad + 1);
+    if (start === 0 && end === chunks.length) {
+        return chunks;
+    }
+    return chunks.slice(start, end);
+}
+
+function normalizePcmChunks(chunks, peakSample, noiseFloorDb) {
+    if (!chunks || chunks.length === 0 || !peakSample || peakSample < NORM_MIN_PEAK || peakSample >= NORM_TARGET_PEAK) {
+        return {chunks: chunks || [], gain: 1.0};
+    }
+    var gain = NORM_TARGET_PEAK / peakSample;
+    if (gain > NORM_MAX_GAIN) {
+        gain = NORM_MAX_GAIN;
+    }
+    if (typeof noiseFloorDb === 'number') {
+        var maxFloorGain = Math.pow(10, (NORM_MAX_FLOOR_DB - noiseFloorDb) / 20);
+        if (maxFloorGain < 1.0) {
+            maxFloorGain = 1.0;
+        }
+        if (gain > maxFloorGain) {
+            gain = maxFloorGain;
+        }
+    }
+    if (gain < 1.15) {
+        return {chunks: chunks, gain: 1.0};
+    }
+    var scaledChunks = [];
+    for (var c = 0; c < chunks.length; c++) {
+        var src = toUint8Array(chunks[c]);
+        if (!src || src.length === 0) {
+            continue;
+        }
+        var dst = new Uint8Array(src.length);
+        for (var i = 0; i + 1 < src.length; i += 2) {
+            var s = src[i] | (src[i + 1] << 8);
+            if (s >= 0x8000) {
+                s -= 0x10000;
+            }
+            var out = Math.round(s * gain);
+            if (out > 32767) out = 32767;
+            else if (out < -32768) out = -32768;
+            var u = out < 0 ? (out + 0x10000) : out;
+            dst[i] = u & 0xFF;
+            dst[i + 1] = (u >> 8) & 0xFF;
+        }
+        scaledChunks.push(dst);
+    }
+    return {chunks: scaledChunks, gain: gain};
+}
+
 function trimChunksToSpeech(chunks, chunkDb, floorDb) {
     var threshold = (typeof floorDb === 'number' ? floorDb : LEVEL_DEFAULT_FLOOR_DB) +
         LEVEL_SNR_GATE_DB - TRIM_GATE_SLACK_DB;
@@ -908,8 +1018,18 @@ function resetState() {
     s_state.levelPacketsSent = 0;
     s_state.captureMode = 'stream';
     s_state.capExpectedSeq = 0;
+    s_state.capFirstSeq = -1;
+    s_state.capLastSeq = -1;
     s_state.capMissing = 0;
+    s_state.capMissingList = [];
     s_state.capDupes = 0;
+    s_state.capOutOfOrder = 0;
+    s_state.capDecodeFail = 0;
+    s_state.capStaleDrops = 0;
+    s_state.capFirstHdr = '';
+    s_state.capLastHdr = '';
+    s_state.clippedSamples = 0;
+    s_state.chunkSpeechFlags = [];
     s_levelInFlight = false;
     s_levelInFlightSince = 0;
 }
@@ -1008,6 +1128,7 @@ function handleStreamData(e) {
     s_state.chunkDb.push(db);
     s_state.totalSamples += stats.samples;
     s_state.zeroSamples += stats.zeros;
+    s_state.clippedSamples += stats.clipped;
     if (stats.peak > s_state.peakSample) {
         s_state.peakSample = stats.peak;
     }
@@ -1021,7 +1142,9 @@ function handleStreamData(e) {
 
     var floorDb = typeof s_state.noiseFloorDb === 'number' ?
         s_state.noiseFloorDb : LEVEL_DEFAULT_FLOOR_DB;
-    if (db !== null && db > floorDb + LEVEL_SNR_GATE_DB) {
+    var isSpeech = (db !== null && db > floorDb + LEVEL_SNR_GATE_DB);
+    s_state.chunkSpeechFlags.push(isSpeech ? 1 : 0);
+    if (isSpeech) {
         s_state.speechChunks++;
         s_state.lastSpeechMs = nowMs;
     } else if (!s_state.endpointSent &&
@@ -1082,12 +1205,33 @@ function decodeImaAdpcmBlock(packetBytes) {
         pcm[outPos++] = (u >> 8) & 0xFF;
     }
 
+    var predInit = pred;
+    var idxInit = idx;
     for (var i = 5; i < view.length; i++) {
         var b = view[i];
         decodeNibble(b & 0x0F);
         decodeNibble((b >> 4) & 0x0F);
     }
-    return {seq: seq, pcm: pcm};
+    return {seq: seq, pred: predInit, idx: idxInit, rawLen: view.length, pcm: pcm};
+}
+
+function readUint32LE(view, offset) {
+    return ((view[offset] | (view[offset + 1] << 8) | (view[offset + 2] << 16) | (view[offset + 3] << 24)) >>> 0);
+}
+
+function formatChunkDbSummary(chunkDb) {
+    if (!chunkDb || chunkDb.length === 0) {
+        return '';
+    }
+    var limit = chunkDb.length > 24 ? 24 : chunkDb.length;
+    var out = [];
+    for (var i = 0; i < limit; i++) {
+        out.push(typeof chunkDb[i] === 'number' ? String(Math.round(chunkDb[i])) : 's');
+    }
+    if (chunkDb.length > limit) {
+        out.push('+' + (chunkDb.length - limit));
+    }
+    return out.join(',');
 }
 
 function finishActiveRound(stopNow, capMeta) {
@@ -1114,8 +1258,19 @@ function finishActiveRound(stopNow, capMeta) {
     var firstBytesHex = s_state.firstBytesHex;
     var levelPacketsSent = s_state.levelPacketsSent;
     var captureMode = s_state.captureMode;
+    var capFirstSeq = s_state.capFirstSeq;
+    var capLastSeq = s_state.capLastSeq;
     var capMissing = s_state.capMissing;
+    var capMissingList = s_state.capMissingList;
     var capDupes = s_state.capDupes;
+    var capOutOfOrder = s_state.capOutOfOrder;
+    var capDecodeFail = s_state.capDecodeFail;
+    var capStaleDrops = s_state.capStaleDrops;
+    var capFirstHdr = s_state.capFirstHdr;
+    var capLastHdr = s_state.capLastHdr;
+    var clippedSamples = s_state.clippedSamples;
+    var chunkDb = s_state.chunkDb;
+    var chunkSpeechFlags = s_state.chunkSpeechFlags;
     var round = s_round;
     var generation = s_generation;
     resetState();
@@ -1132,8 +1287,9 @@ function finishActiveRound(stopNow, capMeta) {
     var maxDbStr = typeof maxChunkDb === 'number' ? maxChunkDb.toFixed(1) : 'sil';
     var minDbStr = typeof minChunkDb === 'number' ? minChunkDb.toFixed(1) : 'sil';
     var floorStr = typeof noiseFloorDb === 'number' ? noiseFloorDb.toFixed(1) : 'n/a';
+    var expectedChunks = (capMeta && capMeta.expected !== undefined) ? capMeta.expected : chunks.length;
     var diagTail = captureMode === 'adpcm'
-        ? (' mode=adpcm exp=' + (capMeta && capMeta.expected !== undefined ? capMeta.expected : chunks.length) +
+        ? (' mode=adpcm exp=' + expectedChunks +
            ' miss=' + capMissing + ' dup=' + capDupes)
         : (' lvlTx=' + levelPacketsSent);
     diagnostics.record('stt_diag',
@@ -1147,8 +1303,66 @@ function finishActiveRound(stopNow, capMeta) {
         ' maxDb=' + maxDbStr + ' minDb=' + minDbStr + ' floor=' + floorStr +
         ' zero=' + zeroPct + '% hex=' + (firstBytesHex || '-'));
 
+    function recordForensic(wavBytes, trimMeta, normGain) {
+        if (!diagnostics.isEnabled()) {
+            return;
+        }
+        var wavB = wavBytes ? wavBytes.length : 0;
+        var wavRate = (wavBytes && wavBytes.length >= 44) ? readUint32LE(wavBytes, 24) : sampleRate;
+        var wavDataB = (wavBytes && wavBytes.length >= 44) ? readUint32LE(wavBytes, 40) : 0;
+        var wavMs = wavRate > 0 ? Math.round((wavDataB / (wavRate * 2)) * 1000) : 0;
+        var ratioStr = wallMs > 0 ? (durationMs / wallMs).toFixed(2) : 'n/a';
+        var seqRange = capFirstSeq >= 0 ? (capFirstSeq + '..' + capLastSeq) : 'none';
+        var seqContig = captureMode === 'adpcm'
+            ? (capFirstSeq === 0 && capMissing === 0 && capOutOfOrder === 0 && chunks.length === (capLastSeq + 1) ? 1 : 0)
+            : 1;
+        var missStr = capMissingList.length > 0 ? (capMissing + '(' + capMissingList.join(',') + ')') : String(capMissing);
+        diagnostics.record('stt_forensic',
+            'r=' + round + ' mode=' + captureMode +
+            ' rx=' + chunks.length + ' exp=' + expectedChunks +
+            ' seq=' + seqRange + ' contig=' + seqContig +
+            ' miss=' + missStr + ' dup=' + capDupes + ' ooo=' + capOutOfOrder +
+            ' decFail=' + capDecodeFail + ' stale=' + capStaleDrops +
+            ' pcmB=' + totalBytes + ' pcmMs=' + durationMs +
+            ' wavB=' + wavB + ' wavMs=' + wavMs + ' rate=' + wavRate + ' a/w=' + ratioStr);
+
+        // Compute leading/trailing silence & speech duration from per-chunk VAD flags.
+        var firstSp = -1;
+        var lastSp = -1;
+        var leadSilB = 0;
+        var trailSilB = 0;
+        var speechB = 0;
+        for (var ci = 0; ci < chunks.length; ci++) {
+            var cLen = chunks[ci] ? chunks[ci].length : 0;
+            if (chunkSpeechFlags[ci]) {
+                if (firstSp < 0) firstSp = ci;
+                lastSp = ci;
+                speechB += cLen;
+            }
+        }
+        if (firstSp >= 0) {
+            for (var li = 0; li < firstSp; li++) leadSilB += chunks[li] ? chunks[li].length : 0;
+            for (var ti = lastSp + 1; ti < chunks.length; ti++) trailSilB += chunks[ti] ? chunks[ti].length : 0;
+        } else {
+            leadSilB = totalBytes;
+        }
+        var bytesPerMs = (sampleRate * 2) / 1000;
+        var speechMs = bytesPerMs > 0 ? Math.round(speechB / bytesPerMs) : 0;
+        var leadSilMs = bytesPerMs > 0 ? Math.round(leadSilB / bytesPerMs) : 0;
+        var trailSilMs = bytesPerMs > 0 ? Math.round(trailSilB / bytesPerMs) : 0;
+        var trimStr = trimMeta ? (' trim=' + trimMeta.kept + '/' + trimMeta.orig) : '';
+        var gainStr = typeof normGain === 'number' ? (' gain=' + normGain.toFixed(1) + 'x') : '';
+        diagnostics.record('stt_energy',
+            'sp=' + speechChunks + '/' + chunks.length + '(' + speechMs + 'ms)' +
+            ' leadSil=' + leadSilMs + 'ms trailSil=' + trailSilMs + 'ms' +
+            ' clip=' + clippedSamples + trimStr + gainStr +
+            (capFirstHdr ? (' h0=' + capFirstHdr + ' hN=' + capLastHdr) : '') +
+            ' db=[' + formatChunkDbSummary(chunkDb) + ']');
+    }
+
     var minBytes = Math.round(sampleRate * 2 * 0.05); // 50 ms minimum (800B @ 8kHz, 1600B @ 16kHz)
     if (totalBytes < minBytes) {
+        recordForensic(null, null, 1.0);
         diagnostics.record('stt_fallback', 'too short: ' + totalBytes + 'B');
         sendFallback(round);
         return;
@@ -1156,12 +1370,20 @@ function finishActiveRound(stopNow, capMeta) {
     // Silence gate: no chunk ever crossed the SNR gate, so uploading
     // would only pay for a Whisper hallucination on room noise.
     if (speechChunks === 0) {
+        recordForensic(null, null, 1.0);
         diagnostics.record('stt_fallback', 'no speech detected');
         sendFallback(round);
         return;
     }
-    // Silence trim is disabled in production; full recording is uploaded.
-    var wavBytes = encodeWav(chunks, sampleRate);
+    // Trim only excess dead silence (>320 ms beyond speech bounds) while
+    // preserving all internal pauses (e.g. digits "12345678") and short clips,
+    // then apply soft non-clipping peak normalization so quiet monotone wrist
+    // speech sits squarely inside Whisper/VAD's optimal loudness range.
+    var uploadChunks = trimExcessSilence(chunks, chunkDb, noiseFloorDb, maxChunkDb, EXCESS_SILENCE_PAD_CHUNKS);
+    var trimMeta = {kept: uploadChunks.length, orig: chunks.length};
+    var normRes = normalizePcmChunks(uploadChunks, peakSample, noiseFloorDb);
+    var wavBytes = encodeWav(normRes.chunks, sampleRate);
+    recordForensic(wavBytes, trimMeta, normRes.gain);
     diagnostics.record('stt_upload', wavBytes.length + 'B duration=' + durationMs + 'ms speechChunks=' + speechChunks);
     s_activeXhr = transcribe(wavBytes, {maxAttempts: 2}, function(err, text) {
         if (generation !== s_generation) {
@@ -1230,9 +1452,16 @@ function handleCaptureStart(payload) {
 
 function handleCaptureData(payload) {
     if (!s_state.active || s_state.ignored || s_state.cancelled || s_state.captureMode !== 'adpcm') {
+        if (!s_state.ignored && !s_state.cancelled) {
+            diagnostics.record('stt_drop', 'data_inactive active=' + (s_state.active ? 1 : 0) +
+                ' mode=' + s_state.captureMode + ' rxRound=' + (payload ? payload.STT_ROUND : '?') +
+                ' curRound=' + s_round);
+        }
         return;
     }
     if (payload && typeof payload.STT_ROUND === 'number' && payload.STT_ROUND !== s_round) {
+        s_state.capStaleDrops++;
+        diagnostics.record('stt_drop', 'data_round_mismatch rxRound=' + payload.STT_ROUND + ' curRound=' + s_round);
         return;
     }
     var rawData = payload && payload.STT_CAP_DATA;
@@ -1241,15 +1470,31 @@ function handleCaptureData(payload) {
     }
     var decoded = decodeImaAdpcmBlock(rawData);
     if (!decoded || !decoded.pcm || decoded.pcm.length === 0) {
+        s_state.capDecodeFail++;
         return;
     }
     if (decoded.seq < s_state.capExpectedSeq) {
-        s_state.capDupes++;
+        if (decoded.seq === s_state.capLastSeq) {
+            s_state.capDupes++;
+        } else {
+            s_state.capOutOfOrder++;
+        }
         return;
     }
     if (decoded.seq > s_state.capExpectedSeq) {
+        var gapStart = s_state.capExpectedSeq;
+        var gapEnd = decoded.seq - 1;
         s_state.capMissing += (decoded.seq - s_state.capExpectedSeq);
+        if (s_state.capMissingList.length < 8) {
+            s_state.capMissingList.push(gapStart === gapEnd ? String(gapStart) : (gapStart + '-' + gapEnd));
+        }
     }
+    if (s_state.capFirstSeq < 0) {
+        s_state.capFirstSeq = decoded.seq;
+        s_state.capFirstHdr = decoded.seq + ':' + decoded.pred + '/' + decoded.idx + '/' + decoded.rawLen + 'B';
+    }
+    s_state.capLastSeq = decoded.seq;
+    s_state.capLastHdr = decoded.seq + ':' + decoded.pred + '/' + decoded.idx + '/' + decoded.rawLen + 'B';
     s_state.capExpectedSeq = decoded.seq + 1;
 
     var pcm = decoded.pcm;
@@ -1283,6 +1528,7 @@ function handleCaptureData(payload) {
     s_state.chunkDb.push(db);
     s_state.totalSamples += stats.samples;
     s_state.zeroSamples += stats.zeros;
+    s_state.clippedSamples += stats.clipped;
     if (stats.peak > s_state.peakSample) {
         s_state.peakSample = stats.peak;
     }
@@ -1299,7 +1545,9 @@ function handleCaptureData(payload) {
         }
     }
     var floorDb = typeof s_state.noiseFloorDb === 'number' ? s_state.noiseFloorDb : LEVEL_DEFAULT_FLOOR_DB;
-    if (db !== null && db > floorDb + LEVEL_SNR_GATE_DB) {
+    var isSpeech = (db !== null && db > floorDb + LEVEL_SNR_GATE_DB);
+    s_state.chunkSpeechFlags.push(isSpeech ? 1 : 0);
+    if (isSpeech) {
         s_state.speechChunks++;
         s_state.lastSpeechMs = nowMs;
     }
@@ -1307,9 +1555,15 @@ function handleCaptureData(payload) {
 
 function handleCaptureEnd(payload) {
     if (!s_state.active || s_state.captureMode !== 'adpcm') {
+        if (!s_state.ignored && !s_state.cancelled) {
+            diagnostics.record('stt_drop', 'end_inactive active=' + (s_state.active ? 1 : 0) +
+                ' mode=' + s_state.captureMode + ' rxRound=' + (payload ? payload.STT_ROUND : '?') +
+                ' curRound=' + s_round);
+        }
         return;
     }
     if (payload && typeof payload.STT_ROUND === 'number' && payload.STT_ROUND !== s_round) {
+        diagnostics.record('stt_drop', 'end_round_mismatch rxRound=' + payload.STT_ROUND + ' curRound=' + s_round);
         return;
     }
     var stopNow = payload && typeof payload.timestampMs === 'number' ? payload.timestampMs : Date.now();
@@ -1373,6 +1627,8 @@ exports.parseTranscriptionResponse = parseTranscriptionResponse;
 exports.parseGeminiResponse = parseGeminiResponse;
 exports.base64Encode = base64Encode;
 exports.trimChunksToSpeech = trimChunksToSpeech;
+exports.trimExcessSilence = trimExcessSilence;
+exports.normalizePcmChunks = normalizePcmChunks;
 exports.transcribe = transcribe;
 exports.computePcmLevel = computePcmLevel;
 exports.decodeImaAdpcmBlock = decodeImaAdpcmBlock;

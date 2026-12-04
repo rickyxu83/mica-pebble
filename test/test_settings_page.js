@@ -164,4 +164,52 @@ function ok(name, cond) {
     ok('config.json: REC_BACKLIGHT_COLOR has 7 colors', colorItems[0].options.length === 7);
 }
 
+// --- Opening Clay to adjust Backlight must never clear existing STT_BASE_URL ---
+{
+    const items = buildPage('1');
+    // Simulate a legacy user whose STT_PROVIDER is 'custom' with a known preset URL
+    const legacyItems = {};
+    let afterBuild = null;
+    const clayConfig = {
+        EVENTS: { AFTER_BUILD: 'AFTER_BUILD' },
+        meta: { userData: {} },
+        on: (ev, cb) => { if (ev === 'AFTER_BUILD') afterBuild = cb; },
+        getItemByMessageKey: k => legacyItems[k],
+        getItemById: id => legacyItems[id]
+    };
+    const vals = {
+        UI_LANGUAGE: '1',
+        LLM_PROVIDER: 'gemini',
+        OPENAI_SERVICE: 'custom',
+        OPENAI_BASE_URL: '',
+        OPENAI_MODEL: '',
+        SHOW_ADVANCED: false,
+        STT_PROVIDER: 'custom',
+        STT_BASE_URL: 'https://api.siliconflow.cn/v1',
+        STT_MODEL: 'FunAudioLLM/SenseVoiceSmall',
+        STT_API_KEY: 'sk-keep-me',
+        BACKLIGHT_MODE: '1',
+        REC_BACKLIGHT_COLOR: '3'
+    };
+    Object.keys(vals).forEach(k => {
+        legacyItems[k] = {
+            value: vals[k],
+            get() { return this.value; },
+            set(v) { this.value = v; },
+            show() {},
+            hide() {},
+            on(ev, cb) { if (ev === 'change') this.changeHandler = cb; }
+        };
+    });
+    customConfig.call(clayConfig, {});
+    afterBuild();
+    ok('clay open preserves custom STT_BASE_URL', legacyItems.STT_BASE_URL.value === 'https://api.siliconflow.cn/v1');
+    ok('clay open preserves STT_API_KEY', legacyItems.STT_API_KEY.value === 'sk-keep-me');
+    // Explicitly switching provider -> siliconflow -> custom clears template URL as intended
+    legacyItems.STT_PROVIDER.value = 'custom';
+    legacyItems.STT_PROVIDER.changeHandler();
+    ok('explicit switch to custom clears template STT_BASE_URL', legacyItems.STT_BASE_URL.value === '');
+    ok('explicit switch still preserves STT_API_KEY', legacyItems.STT_API_KEY.value === 'sk-keep-me');
+}
+
 console.log('test_settings_page: all ' + passed + ' checks passed');
