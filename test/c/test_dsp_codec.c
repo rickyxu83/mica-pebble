@@ -190,11 +190,116 @@ static void test_ulaw_roundtrip(void) {
   }
 }
 
+static void test_hpf_111hz_response(void) {
+  // Verify 1st-order HPF (fc ≈ 111 Hz @ 16 kHz) across full DSP+ADPCM chain:
+  // Hard constraints: 20 Hz cut >= 10 dB, 300 Hz cut < 1 dB, fc in 100..120 Hz.
+  static const double freqs[] = {20, 50, 100, 111, 200, 300, 500, 1000, 2000, 3000};
+  const size_t nf = sizeof(freqs) / sizeof(freqs[0]);
+  double rel_db[10];
+  double abs_db[10];
+  double ref_1k = 0.0;
+
+  // Use 1.0 s (16000 samples @ 16 kHz -> 8000 samples @ 8 kHz) so 20 Hz has 20 full cycles
+  static int16_t in_1s[16000];
+  static int16_t dec_1s[10000];
+  for (size_t fi = 0; fi < nf; ++fi) {
+    double f = freqs[fi];
+    for (int i = 0; i < 16000; ++i) {
+      in_1s[i] = (int16_t)(2000.0 * sin(2.0 * 3.141592653589793 * f * ((double)i / 16000.0)));
+    }
+    MicaDspState st;
+    dsp_init(&st, MicaCodecAdpcm8k);
+    MicaVoiceChunk active;
+    bool open = false;
+    uint16_t seq = 0;
+    int dec_n = 0;
+
+    // Inline capture helper via small local buffer (max 13 chunks for 1 s)
+    CapturedPackets cap;
+    memset(&cap, 0, sizeof(cap));
+    for (int off = 0; off < 16000; off += 320) {
+      (void)dsp_process_16k(&st, in_1s + off, 320, &active, &open, &seq, on_chunk, &cap);
+    }
+    dsp_flush_partial(&st, &active, &open, on_chunk, &cap);
+    for (int p = 0; p < cap.count; ++p) {
+      uint8_t *pkt = cap.packets[p];
+      int32_t pred = (int16_t)(pkt[2] | (pkt[3] << 8));
+      int32_t idx = pkt[4];
+      for (size_t i = MICA_VOICE_HDR_BYTES; i < cap.lens[p]; ++i) {
+        dec_1s[dec_n++] = dsp_ima_decode_nibble(&pred, &idx, pkt[i] & 0x0F);
+        dec_1s[dec_n++] = dsp_ima_decode_nibble(&pred, &idx, (pkt[i] >> 4) & 0x0F);
+      }
+    }
+    // Least-squares amplitude projection over steady-state window [1600..7600] (0.2s..0.95s)
+    double sc = 0.0, ss = 0.0, cc = 0.0, sn = 0.0;
+    for (int k = 1600; k < 7600 && k < dec_n; ++k) {
+      double ph = 2.0 * 3.141592653589793 * f * ((double)k / 8000.0);
+      double c = cos(ph), s = sin(ph), y = (double)dec_1s[k];
+      sc += y * c; ss += y * s; cc += c * c; sn += s * s;
+    }
+    double ac = sc / cc, as = ss / sn;
+    double out_amp = sqrt(ac * ac + as * as);
+    abs_db[fi] = 20.0 * log10((out_amp + 1e-9) / 8000.0); // expected +12 dB = 4 * 2000
+    if ((int)f == 1000) ref_1k = abs_db[fi];
+  }
+  printf("  HPF 111Hz full-chain sweep (rel 1kHz):");
+  for (size_t fi = 0; fi < nf; ++fi) {
+    rel_db[fi] = abs_db[fi] - ref_1k;
+    printf(" %.0fHz=%.2fdB", freqs[fi], rel_db[fi]);
+  }
+  printf("\n");
+
+  // Hard constraints from RC3 brief:
+  assert(rel_db[0] <= -10.0);  // 20 Hz attenuation >= 10 dB (actual ~ -15 dB)
+  assert(abs_db[0] <= -10.0);
+  assert(rel_db[2] <= -2.5 && rel_db[2] >= -4.5); // 100 Hz near -3.5 dB
+  assert(rel_db[3] <= -2.5 && rel_db[3] >= -3.6); // 111 Hz ≈ -3.0 dB
+  assert(rel_db[5] > -1.0);    // 300 Hz attenuation < 1 dB (actual ~ -0.5 dB)
+  assert(abs_db[5] > -1.0);
+  assert(rel_db[6] > -0.5);    // 500 Hz essentially flat
+  assert(rel_db[8] > -1.0);    // 2000 Hz unaffected
+}
+
+static void test_tail_transient_cut(void) {
+  MicaDspState st;
+  dsp_init(&st, MicaCodecAdpcm8k);
+  int16_t warm[320];
+  memset(warm, 0, sizeof(warm));
+  dsp_warmup(&st, warm, 320);
+
+  // Build 3 realistic 20 ms frames:
+  // speech_frame: soft trailing consonant (-18 dBFS post-gain -> raw ~1000)
+  // click_frame:  SELECT button mechanical shock (-0.4 dBFS post-gain -> raw ~8000 -> boosted ~28000 >= 23198)
+  // decay_frame:  mechanical ring-down (-14 dBFS post-gain -> raw ~1600)
+  int16_t speech_f[320], click_f[320], decay_f[320];
+  for (int i = 0; i < 320; ++i) {
+    double t = (double)i / 16000.0;
+    speech_f[i] = (int16_t)(900.0 * sin(2.0 * 3.141592653589793 * 1200.0 * t));
+    click_f[i]  = (i >= 40 && i < 120) ? (int16_t)(9500.0 * sin(2.0 * 3.141592653589793 * 300.0 * t)) : 0;
+    decay_f[i]  = (int16_t)(1600.0 * sin(2.0 * 3.141592653589793 * 250.0 * t));
+  }
+  const size_t lens[3] = {320, 320, 320};
+
+  // Case A: No click -> ALL 3 frames (60 ms) preserved!
+  const int16_t *no_click[3] = {speech_f, speech_f, speech_f};
+  assert(dsp_find_tail_cut(&st, no_click, lens, 3) == 3);
+
+  // Case B: Speech in frame 0, button click in frame 1, ring-down in frame 2 -> keep=1 (preserve consonant, drop click+decay)
+  const int16_t *mid_click[3] = {speech_f, click_f, decay_f};
+  assert(dsp_find_tail_cut(&st, mid_click, lens, 3) == 1);
+
+  // Case C: Click starts at frame 0 (like forensic-rc2-jian-sample.wav) -> keep=0 (drop all 60 ms)
+  const int16_t *early_click[3] = {click_f, decay_f, decay_f};
+  assert(dsp_find_tail_cut(&st, early_click, lens, 3) == 0);
+}
+
 int main(void) {
   test_soft_limiter_no_hard_clip();
   test_ulaw_roundtrip();
   test_anti_aliasing_lpf_and_adpcm_snr();
   test_vu_soft_voice_vs_keyboard_click();
-  printf("C host DSP/codec tests passed (LPF + ADPCM SNR + u-law + CRC8 + soft-limiter + VU)\n");
+  test_hpf_111hz_response();
+  test_tail_transient_cut();
+  printf("C host DSP/codec tests passed (HPF 111Hz + LPF + ADPCM SNR + u-law + CRC8 + soft-limiter + VU + tail-guard)\n");
   return 0;
 }

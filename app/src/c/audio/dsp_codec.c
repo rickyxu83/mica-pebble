@@ -174,15 +174,18 @@ int16_t dsp_ima_decode_nibble(int32_t *pred, int32_t *idx, uint8_t nibble) {
   return (int16_t)*pred;
 }
 
-static inline int16_t prv_dc_block_and_gain(MicaDspState *st, int16_t raw) {
+// 1st-order high-pass filter (a = 245/256, alpha = 11/256 -> fc ≈ 111 Hz @ 16 kHz)
+// followed by +12 dB (4x) soft-limited preamp. Eliminates <100 Hz startup boom &
+// wrist/case rumble (20 Hz >= 15 dB cut) while keeping 300 Hz < 0.8 dB and >300 Hz flat.
+static inline int16_t prv_hpf_and_gain(MicaDspState *st, int16_t raw) {
   int32_t x = raw;
   if (!st->dc_seeded) {
-    st->dc_q8 = x << 8;
+    st->hpf_lp_q10 = x << 10;
     st->dc_seeded = true;
   } else {
-    st->dc_q8 += ((x << 8) - st->dc_q8) >> 6;
+    st->hpf_lp_q10 += (((x << 10) - st->hpf_lp_q10) * 11) >> 8;
   }
-  int32_t clean = x - (st->dc_q8 >> 8);
+  int32_t clean = x - (st->hpf_lp_q10 >> 10);
   return dsp_soft_gain(clean);
 }
 
@@ -238,9 +241,38 @@ void dsp_warmup(MicaDspState *st, const int16_t *samples, size_t count) {
     return;
   }
   for (size_t i = 0; i < count; ++i) {
-    int16_t c = prv_dc_block_and_gain(st, samples[i]);
+    int16_t c = prv_hpf_and_gain(st, samples[i]);
     (void)prv_lpf_step(st, c);
   }
+}
+
+size_t dsp_find_tail_cut(const MicaDspState *st,
+                         const int16_t *const *frames,
+                         const size_t *lens,
+                         size_t frame_count) {
+  if (!st || !frames || !lens || frame_count == 0) {
+    return frame_count;
+  }
+  MicaDspState probe = *st;
+  for (size_t f = 0; f < frame_count; ++f) {
+    const int16_t *samples = frames[f];
+    size_t count = lens[f];
+    if (!samples || count == 0) {
+      continue;
+    }
+    int32_t peak = 0;
+    for (size_t i = 0; i < count; ++i) {
+      int16_t c = prv_hpf_and_gain(&probe, samples[i]);
+      int32_t mag = (c < 0) ? -(int32_t)c : (int32_t)c;
+      if (mag > peak) {
+        peak = mag;
+      }
+    }
+    if (peak >= MICA_TAIL_TRANSIENT_THRESH) {
+      return f;
+    }
+  }
+  return frame_count;
 }
 
 static void prv_ensure_chunk_open(MicaDspState *st,
@@ -272,7 +304,7 @@ uint8_t dsp_process_16k(MicaDspState *st,
   size_t decim_count = 0;
 
   for (size_t i = 0; i < count; ++i) {
-    int16_t c = prv_dc_block_and_gain(st, samples[i]);
+    int16_t c = prv_hpf_and_gain(st, samples[i]);
     int16_t filtered = (int16_t)prv_lpf_step(st, c);
 
     // 2:1 decimation: take every 2nd anti-aliased sample -> 8 kHz
