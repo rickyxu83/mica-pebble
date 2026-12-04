@@ -60,4 +60,5 @@ int settings_get_ui_language();
 bool settings_get_use_system_cjk_font();
 bool settings_get_quiet_listen();
 bool settings_get_stt_enabled();
+bool settings_sync_stt_enabled_from_iter(DictionaryIterator *iter);
 const char* settings_get_assistant_runtime();

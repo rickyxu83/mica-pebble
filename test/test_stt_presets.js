@@ -95,6 +95,8 @@ setSettings({STT_PROVIDER: 'openai', STT_API_KEY: '', STT_BASE_URL: ''});
 ok('openai without key -> unconfigured', config.isSttConfigured() === false);
 setSettings({STT_PROVIDER: 'gemini', STT_API_KEY: '', GEMINI_API_KEY: '', STT_BASE_URL: ''});
 ok('gemini without any key -> unconfigured', config.isSttConfigured() === false);
+setSettings({LLM_PROVIDER: 'openai', STT_PROVIDER: 'gemini', STT_API_KEY: '', GEMINI_API_KEY: 'stale-hidden-g-key', STT_BASE_URL: ''});
+ok('gemini stt does not reuse hidden gemini key when LLM switched away', config.isSttConfigured() === false);
 setSettings({STT_PROVIDER: 'custom', STT_BASE_URL: 'https://api.siliconflow.cn/v1', STT_API_KEY: ''});
 ok('custom with preset url but empty key -> unconfigured', config.isSttConfigured() === false);
 setSettings({STT_PROVIDER: 'custom', STT_BASE_URL: '', STT_API_KEY: 'sk-orphan-key'});

@@ -134,7 +134,7 @@ sentMessages.length = 0;
 emit('audiostreamstart', { sampleRate: 16000, format: 'pcm16le' });
 emit('audiostream', { data: new Uint8Array(3200).buffer });
 emit('audiostreamstop', {});
-assert.deepStrictEqual(sentMessages, [{ STT_FALLBACK: 1, STT_ROUND: 1 }]);
+assert.deepStrictEqual(sentMessages, [{ STT_FALLBACK: 1, STT_ROUND: 1, STT_ENABLED: 0 }]);
 
 // ---- 5. Configured Whisper endpoint -> STT_RESULT ----
 config.setSetting('STT_BASE_URL', 'https://stt.example.com/v1');

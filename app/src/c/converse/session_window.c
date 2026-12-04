@@ -253,7 +253,7 @@ static void prv_unobstructed_change(AnimationProgress progress, void *context);
 static void prv_unobstructed_did_change(void *context);
 static void prv_mic_level_tick_cb(void *context);
 static void prv_deliver_transcript(SessionWindow *sw, const char *transcript);
-static bool prv_quiet_send(bool start);
+static bool prv_quiet_send(bool start, bool engage_quiet);
 static void prv_quiet_release(SessionWindow *sw);
 static void prv_quiet_ready_timeout(void *context);
 static void prv_quiet_inbox_received(DictionaryIterator *iter, void *context);
@@ -1631,7 +1631,7 @@ static void prv_suspend_timeout_for_config(SessionWindow* sw, bool suspend) {
 // Time, QUIET_READY (or a timeout - dictation must never be blocked) lets
 // dictation start, and QUIET_STOP asks for the previous settings back.
 
-static bool prv_quiet_send(bool start) {
+static bool prv_quiet_send(bool start, bool engage_quiet) {
   DictionaryIterator *iter;
   AppMessageResult result = app_message_outbox_begin(&iter);
   if (result != APP_MSG_OK) {
@@ -1639,7 +1639,8 @@ static bool prv_quiet_send(bool start) {
         start ? "start" : "stop", result);
     return false;
   }
-  dict_write_uint8(iter, start ? MESSAGE_KEY_QUIET_START : MESSAGE_KEY_QUIET_STOP, 1);
+  dict_write_uint8(iter, start ? MESSAGE_KEY_QUIET_START : MESSAGE_KEY_QUIET_STOP,
+      start ? (engage_quiet ? 1 : 0) : 1);
   result = app_message_outbox_send();
   if (result != APP_MSG_OK) {
     BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Quiet Time %s request failed to send: %d",
@@ -1663,7 +1664,7 @@ static void prv_quiet_stop_retry(void *context) {
   if (!sw->quiet_engaged || sw->quiet_destroying) {
     return;
   }
-  if (prv_quiet_send(false)) {
+  if (prv_quiet_send(false, false)) {
     sw->quiet_engaged = false;
     sw->quiet_stop_attempts = 0;
     BOBBY_LOG(APP_LOG_LEVEL_INFO, "QUIET_STOP delivered on retry.");
@@ -1696,7 +1697,7 @@ static void prv_quiet_release(SessionWindow *sw) {
   // Quiet Time stayed on until the phone-side safety timeout. Now the
   // hold stays marked engaged until the stop is really on its way, with
   // a retry timer covering the busy window.
-  if (prv_quiet_send(false)) {
+  if (prv_quiet_send(false, false)) {
     sw->quiet_engaged = false;
     prv_quiet_cancel_stop_retry(sw);
     return;
@@ -1814,6 +1815,7 @@ static void prv_quiet_inbox_received(DictionaryIterator *iter, void *context) {
   if (stt_stop_reason && stt_stop_reason->type == TUPLE_INT) {
     BOBBY_LOG(APP_LOG_LEVEL_INFO, "Phone reports mic stop reason=%d.", (int)stt_stop_reason->value->int32);
   }
+  settings_sync_stt_enabled_from_iter(iter);
   Tuple *tuple = dict_find(iter, MESSAGE_KEY_QUIET_READY);
   if (!tuple) {
     return;
@@ -1838,28 +1840,27 @@ static void prv_begin_dictation(SessionWindow *sw) {
 }
 
 static void prv_start_dictation(SessionWindow *sw) {
+  // Always query the phone for live STT_ENABLED before deciding between
+  // third-party STT and system dictation, so clearing or adding an STT key
+  // takes effect immediately even when QUIET_LISTEN is off or quiet_engaged
+  // is still held from a previous turn.
+  bool need_quiet = !sw->quiet_engaged && settings_get_quiet_listen();
   if (sw->quiet_engaged) {
-    // Quiet Time already held for this window (the auto-resume after a
-    // system abort, or a QUIET_STOP that is still being retried): the
-    // phone still holds it, so the new dictation reuses the hold - just
-    // cancel any pending stop retry and start right away.
     prv_quiet_cancel_stop_retry(sw);
-    prv_start_dictation_now(sw);
-    return;
   }
-  if (!settings_get_quiet_listen()) {
-    // Setting off: start right away.
-    prv_start_dictation_now(sw);
-    return;
-  }
-  if (!prv_quiet_send(true)) {
+  if (!connection_service_peek_pebble_app_connection() || !prv_quiet_send(true, need_quiet)) {
     // Outbox busy/disconnected: start dictation immediately rather than
     // staring at a blank screen for 3 seconds.
     prv_start_dictation_now(sw);
     return;
   }
-  sw->quiet_engaged = true;
+  if (need_quiet) {
+    sw->quiet_engaged = true;
+  }
   sw->quiet_pending = true;
+  if (sw->quiet_timer) {
+    app_timer_cancel(sw->quiet_timer);
+  }
   sw->quiet_timer = app_timer_register(QUIET_READY_TIMEOUT_MS, prv_quiet_ready_timeout, sw);
   prv_update_voice_stage(sw);
 }
@@ -2031,8 +2032,7 @@ static GColor prv_mic_surface_color(uint8_t shade) {
 
 static void prv_stage_bg_update_proc(Layer *layer, GContext *ctx) {
   SessionWindow *sw = prv_session_window_for_inbox();
-  bool voice_active = sw && (sw->mic_streaming || sw->mic_waiting_stt ||
-      (sw->quiet_pending && settings_get_stt_enabled() && !sw->stt_fallback_once));
+  bool voice_active = sw && (sw->mic_streaming || sw->mic_waiting_stt);
   if (!voice_active) {
     return;
   }
@@ -2263,11 +2263,10 @@ static void prv_update_voice_stage(SessionWindow *sw) {
     return;
   }
   bool has_segments = (sw->segment_count > sw->segments_deleted);
-  // Third-party STT overlays only activate when raw mic STT is active or being
-  // prepared with STT configured. When STT is unconfigured (or during fallback),
-  // system DictationSession starts directly with zero third-party UI overlays.
-  bool full_vu_stage = sw->mic_streaming || sw->mic_waiting_stt ||
-      (sw->quiet_pending && settings_get_stt_enabled() && !sw->stt_fallback_once);
+  // Only activate third-party STT overlays once raw mic recording or STT wait
+  // has actually started (after live STT_ENABLED check completes). Never flash
+  // third-party UI during quiet_pending before routing is resolved.
+  bool full_vu_stage = sw->mic_streaming || sw->mic_waiting_stt;
   bool voice_active = full_vu_stage;
   prv_layout_voice_overlays(sw);
 

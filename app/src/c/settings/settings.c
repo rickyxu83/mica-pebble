@@ -178,6 +178,20 @@ static bool prv_tuple_as_bool(const Tuple *tuple) {
   return tuple->value->uint32 != 0;
 }
 
+bool settings_sync_stt_enabled_from_iter(DictionaryIterator *iter) {
+  if (!iter) {
+    return false;
+  }
+  Tuple *tuple = dict_find(iter, MESSAGE_KEY_STT_ENABLED);
+  if (!tuple) {
+    return false;
+  }
+  bool enabled = prv_tuple_as_bool(tuple);
+  persist_write_bool(PERSIST_KEY_STT_ENABLED, enabled);
+  BOBBY_LOG(APP_LOG_LEVEL_INFO, "Settings synced: STT_ENABLED=%d", (int)enabled);
+  return true;
+}
+
 static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
   for (Tuple *tuple = dict_read_first(iter); tuple; tuple = dict_read_next(iter)) {
     if (tuple->key == MESSAGE_KEY_QUICK_LAUNCH_BEHAVIOUR && tuple->type == TUPLE_CSTRING) {

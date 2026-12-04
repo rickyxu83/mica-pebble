@@ -196,9 +196,9 @@ exports.getSttApiKey = function() {
     if (explicit) {
         return explicit;
     }
-    // The Gemini STT preset reuses the chat Gemini key so transcription
-    // works out of the box; an explicit STT key always wins.
-    if (exports.getSttProvider() === 'gemini') {
+    // The Gemini STT preset reuses the chat Gemini key only when Gemini is
+    // the active LLM provider; an explicit STT key always wins.
+    if (exports.getSttProvider() === 'gemini' && exports.getProvider() === exports.PROVIDER_GEMINI) {
         return exports.getGeminiApiKey();
     }
     return '';

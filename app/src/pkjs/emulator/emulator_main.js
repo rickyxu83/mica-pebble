@@ -6,11 +6,21 @@ var config = require("../config");
 var stt = require("../agent/stt");
 var messageQueue = require("../lib/message_queue").Queue;
 
+function evalSttEnabled(source) {
+    var rt = config.resolveSttRuntime();
+    var enabled = config.isSttConfigured() ? 1 : 0;
+    console.log('[STT] ' + source + ': enabled=' + enabled +
+        ' provider=' + rt.provider +
+        ' hasBaseUrl=' + (rt.baseUrl ? 1 : 0) +
+        ' hasApiKey=' + (rt.apiKey ? 1 : 0));
+    return enabled;
+}
+
 function main() {
     location.update();
     stt.init();
     Pebble.addEventListener('appmessage', handleAppMessage);
-    messageQueue.enqueue({STT_ENABLED: config.isSttConfigured() ? 1 : 0});
+    messageQueue.enqueue({STT_ENABLED: evalSttEnabled('emu_main')});
 }
 
 
@@ -19,11 +29,12 @@ function handleAppMessage(e) {
     console.log(JSON.stringify(e));
     var data = e.payload;
     if ('WATCH_READY' in data) {
-        messageQueue.enqueue({STT_ENABLED: config.isSttConfigured() ? 1 : 0});
+        messageQueue.enqueue({STT_ENABLED: evalSttEnabled('emu_watch_ready')});
         return;
     }
     if ('QUIET_START' in data) {
-        messageQueue.enqueue({QUIET_READY: 1, STT_ENABLED: config.isSttConfigured() ? 1 : 0});
+        var src = data.QUIET_START ? 'emu_quiet_start' : 'emu_stt_probe';
+        messageQueue.enqueue({QUIET_READY: 1, STT_ENABLED: evalSttEnabled(src)});
         return;
     }
     if ('QUIET_STOP' in data) {

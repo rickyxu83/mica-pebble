@@ -99,10 +99,19 @@ Pebble.addEventListener('showConfiguration', function() {
     }, 100);
 });
 
+function evalSttEnabled(source) {
+    var rt = config.resolveSttRuntime();
+    var enabled = config.isSttConfigured() ? 1 : 0;
+    console.log('[STT] ' + source + ': enabled=' + enabled +
+        ' provider=' + rt.provider +
+        ' hasBaseUrl=' + (rt.baseUrl ? 1 : 0) +
+        ' hasApiKey=' + (rt.apiKey ? 1 : 0));
+    return enabled;
+}
+
 Pebble.addEventListener('webviewclosed', function(e) {
-    // Resume the timeout only after the settings are persisted and pushed.
-    messageQueue.enqueue({CONFIG_CLOSED: 1});
     if (!e || !e.response) {
+        messageQueue.enqueue({CONFIG_CLOSED: 1});
         return;
     }
     try {
@@ -111,10 +120,11 @@ Pebble.addEventListener('webviewclosed', function(e) {
         clay.getSettings(e.response, false);
     } catch (err) {
         diagnostics.record('exception', 'clay.getSettings: ' + (err && err.message ? err.message : err));
+        messageQueue.enqueue({CONFIG_CLOSED: 1});
         return;
     }
     var saved = config.getSettings();
-    var watchPayload = {};
+    var watchPayload = {CONFIG_CLOSED: 1};
     for (var i = 0; i < WATCH_SETTING_KEYS.length; i++) {
         var key = WATCH_SETTING_KEYS[i];
         if (saved[key] !== undefined && saved[key] !== null) {
@@ -122,10 +132,8 @@ Pebble.addEventListener('webviewclosed', function(e) {
         }
     }
     // Only send a boolean capability flag to the watch; STT URL & key stay on phone.
-    watchPayload.STT_ENABLED = config.isSttConfigured() ? 1 : 0;
-    if (Object.keys(watchPayload).length > 0) {
-        messageQueue.enqueue(watchPayload);
-    }
+    watchPayload.STT_ENABLED = evalSttEnabled('webviewclosed');
+    messageQueue.enqueue(watchPayload);
     if (config.isLocationEnabled()) {
         location.update();
     } else {
@@ -161,7 +169,7 @@ function main() {
     stt.init();
     diagnostics.record('app_start', 'Mica PKJS started');
     Pebble.addEventListener('appmessage', handleAppMessage);
-    messageQueue.enqueue({STT_ENABLED: config.isSttConfigured() ? 1 : 0});
+    messageQueue.enqueue({STT_ENABLED: evalSttEnabled('main')});
 }
 
 function runAiTest() {
@@ -209,7 +217,7 @@ function handleAppMessageInner(e) {
         return;
     }
     if ('WATCH_READY' in data) {
-        messageQueue.enqueue({STT_ENABLED: config.isSttConfigured() ? 1 : 0});
+        messageQueue.enqueue({STT_ENABLED: evalSttEnabled('watch_ready')});
         return;
     }
     if ('STT_CANCEL' in data) {
@@ -233,11 +241,13 @@ function handleAppMessageInner(e) {
         return;
     }
     if ('QUIET_START' in data) {
-        // The watch wants to dictate: engage Quiet Time (with notifications
-        // hidden) first, then let it start. Also refresh STT_ENABLED in the
-        // same reply so the watch always routes with current STT config state.
-        var sttEnabled = config.isSttConfigured() ? 1 : 0;
-        if (config.getSetting('QUIET_LISTEN', true)) {
+        // The watch wants to start voice input: live-evaluate STT_ENABLED now
+        // so mid-session key clears take effect immediately on EVERY entry.
+        // QUIET_START=0 is a pure status probe (no Quiet Time change);
+        // QUIET_START=1 also engages Quiet Time when QUIET_LISTEN is enabled.
+        var wantQuiet = !!data.QUIET_START;
+        var sttEnabled = evalSttEnabled(wantQuiet ? 'quiet_start' : 'stt_probe');
+        if (wantQuiet && config.getSetting('QUIET_LISTEN', true)) {
             quiet.start(function() {
                 messageQueue.enqueue({QUIET_READY: 1, STT_ENABLED: sttEnabled});
             });

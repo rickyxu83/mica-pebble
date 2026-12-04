@@ -921,8 +921,12 @@ function clearRetryTimer() {
     s_retryTimer = null;
 }
 
-function sendFallback(round) {
-    messageQueue.enqueue({STT_FALLBACK: 1, STT_ROUND: round});
+function sendFallback(round, sttDisabled) {
+    var msg = {STT_FALLBACK: 1, STT_ROUND: round};
+    if (sttDisabled) {
+        msg.STT_ENABLED = 0;
+    }
+    messageQueue.enqueue(msg);
 }
 
 function handleStreamStart(e) {
@@ -949,7 +953,7 @@ function handleStreamStart(e) {
     if (!config.isSttConfigured()) {
         s_state.ignored = true;
         diagnostics.record('stt_fallback', 'not configured');
-        sendFallback(s_round);
+        sendFallback(s_round, true);
         return;
     }
     diagnostics.record('stt_start',
@@ -1218,7 +1222,7 @@ function handleCaptureStart(payload) {
     if (!config.isSttConfigured()) {
         s_state.ignored = true;
         diagnostics.record('stt_fallback', 'not configured');
-        sendFallback(s_round);
+        sendFallback(s_round, true);
         return;
     }
     diagnostics.record('stt_start', 'mode=adpcm rate=' + s_state.sampleRate + ' round=' + s_round);

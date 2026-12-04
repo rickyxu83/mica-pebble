@@ -40,6 +40,8 @@
 #define ROOT_TOUCH_TAP_MAX_MS 300
 #define ROOT_TOUCH_TAP_MAX_DISTANCE_PX 12
 #define ROOT_LONG_PRESS_PTT_MS 350
+#define ROOT_STT_CHECK_TIMEOUT_MS 1200
+#define ROOT_WATCH_READY_RETRY_MS 1000
 #define ROOT_MIC_MAX_DURATION_SEC 15
 #define ROOT_STT_TIMEOUT_MS 30000
 #define ROOT_LEVEL_TICK_MS 85
@@ -96,6 +98,9 @@ struct RootWindow {
 
   // In-place Walkie-Talkie PTT state (no window switch while recording/STT)
   RootVoiceState voice_state;
+  bool ptt_checking_stt;
+  bool pending_dictation_push;
+  bool stt_synced_this_appear;
   bool mic_using_adpcm;
   bool mic_cancelled;
   uint32_t mic_round;
@@ -107,6 +112,8 @@ struct RootWindow {
   uint8_t mic_backlight_level;
   uint8_t mic_ui_shade;
   uint64_t mic_level_last_rx_ms;
+  AppTimer *ptt_check_timer;
+  AppTimer *watch_ready_timer;
   AppTimer *mic_sec_timer;
   AppTimer *mic_level_timer;
   AppTimer *stt_timeout_timer;
@@ -137,6 +144,8 @@ static void prv_standby_anim_stop(RootWindow *rw);
 static void prv_activate_channel(RootWindow *rw, uint8_t ch);
 static void prv_step_channel(RootWindow *rw, int delta);
 static void prv_start_inplace_ptt(RootWindow *rw);
+static void prv_start_inplace_ptt_resolved(RootWindow *rw, bool defer_session_push);
+static void prv_cancel_ptt_check(RootWindow *rw);
 static void prv_finish_inplace_ptt(RootWindow *rw);
 static void prv_cancel_inplace_ptt(RootWindow *rw, bool notify_phone);
 
@@ -412,12 +421,24 @@ static void prv_standby_anim_start(RootWindow *rw) {
   }
 }
 
+static void prv_watch_ready_retry_cb(void *context) {
+  RootWindow *rw = context;
+  rw->watch_ready_timer = NULL;
+  if (!rw || rw->stt_synced_this_appear || rw->voice_state != VoiceIdle) {
+    return;
+  }
+  prv_send_watch_ready();
+}
+
 static void prv_window_appear(Window *window) {
   RootWindow *rw = window_get_user_data(window);
   Layer *root_layer = window_get_root_layer(rw->window);
   GRect bounds = layer_get_bounds(root_layer);
 
   rw->voice_state = VoiceIdle;
+  rw->ptt_checking_stt = false;
+  rw->pending_dictation_push = false;
+  rw->stt_synced_this_appear = false;
   rw->mic_using_adpcm = false;
   rw->mic_cancelled = false;
   rw->mic_ui_shade = 0;
@@ -457,6 +478,10 @@ static void prv_window_appear(Window *window) {
     rw->app_message_handle = events_app_message_register_inbox_received(prv_app_message_handler, rw);
   }
   prv_send_watch_ready();
+  if (rw->watch_ready_timer) {
+    app_timer_cancel(rw->watch_ready_timer);
+  }
+  rw->watch_ready_timer = app_timer_register(ROOT_WATCH_READY_RETRY_MS, prv_watch_ready_retry_cb, rw);
   if (!rw->touch_subscribed) {
     touch_service_subscribe(prv_touch_event_handler, rw);
     rw->touch_subscribed = true;
@@ -469,17 +494,31 @@ static void prv_window_appear(Window *window) {
 static void prv_deferred_push_session_cb(void *context) {
   RootWindow *rw = context;
   rw->push_session_timer = NULL;
-  if (!rw || !rw->pending_prompt) {
+  if (!rw) {
     return;
   }
-  char *prompt = rw->pending_prompt;
-  rw->pending_prompt = NULL;
-  session_window_push(0, prompt);
-  free(prompt);
+  if (rw->pending_prompt) {
+    char *prompt = rw->pending_prompt;
+    rw->pending_prompt = NULL;
+    rw->pending_dictation_push = false;
+    session_window_push(0, prompt);
+    free(prompt);
+    return;
+  }
+  if (rw->pending_dictation_push) {
+    rw->pending_dictation_push = false;
+    session_window_push(0, NULL);
+  }
 }
 
 static void prv_window_disappear(Window *window) {
   RootWindow *rw = window_get_user_data(window);
+  prv_cancel_ptt_check(rw);
+  if (rw->watch_ready_timer) {
+    app_timer_cancel(rw->watch_ready_timer);
+    rw->watch_ready_timer = NULL;
+  }
+  rw->pending_dictation_push = false;
   if (rw->push_session_timer) {
     app_timer_cancel(rw->push_session_timer);
     rw->push_session_timer = NULL;
@@ -713,13 +752,71 @@ static void prv_root_stream_stopped_cb(MicStreamStopReason reason, void *context
   }
 }
 
+static void prv_cancel_ptt_check(RootWindow *rw) {
+  if (!rw) {
+    return;
+  }
+  if (rw->ptt_check_timer) {
+    app_timer_cancel(rw->ptt_check_timer);
+    rw->ptt_check_timer = NULL;
+  }
+  rw->ptt_checking_stt = false;
+}
+
+static void prv_ptt_check_timeout_cb(void *context) {
+  RootWindow *rw = context;
+  rw->ptt_check_timer = NULL;
+  if (!rw || !rw->ptt_checking_stt) {
+    return;
+  }
+  rw->ptt_checking_stt = false;
+  BOBBY_LOG(APP_LOG_LEVEL_INFO, "Root STT check timed out; using cached stt_enabled=%d.",
+      (int)settings_get_stt_enabled());
+  prv_start_inplace_ptt_resolved(rw, false);
+}
+
+static bool prv_send_stt_probe(void) {
+  DictionaryIterator *iter;
+  if (app_message_outbox_begin(&iter) != APP_MSG_OK || !iter) {
+    return false;
+  }
+  dict_write_uint8(iter, MESSAGE_KEY_QUIET_START, 0);
+  return app_message_outbox_send() == APP_MSG_OK;
+}
+
 static void prv_start_inplace_ptt(RootWindow *rw) {
+  if (!rw || rw->voice_state != VoiceIdle || rw->ptt_checking_stt) {
+    return;
+  }
+  // Always query the phone for the live STT_ENABLED state at trigger time so
+  // clearing the STT API key in phone settings takes effect immediately even
+  // if the settings save happened while the watchapp was closed.
+  if (connection_service_peek_pebble_app_connection() && prv_send_stt_probe()) {
+    rw->ptt_checking_stt = true;
+    if (rw->ptt_check_timer) {
+      app_timer_cancel(rw->ptt_check_timer);
+    }
+    rw->ptt_check_timer = app_timer_register(ROOT_STT_CHECK_TIMEOUT_MS, prv_ptt_check_timeout_cb, rw);
+    return;
+  }
+  prv_start_inplace_ptt_resolved(rw, false);
+}
+
+static void prv_start_inplace_ptt_resolved(RootWindow *rw, bool defer_session_push) {
   if (!rw || rw->voice_state != VoiceIdle) {
     return;
   }
   if (!settings_get_stt_enabled()) {
     // Fallback to system dictation window when custom STT is not configured.
-    session_window_push(0, NULL);
+    if (defer_session_push) {
+      rw->pending_dictation_push = true;
+      if (rw->push_session_timer) {
+        app_timer_cancel(rw->push_session_timer);
+      }
+      rw->push_session_timer = app_timer_register(1, prv_deferred_push_session_cb, rw);
+    } else {
+      session_window_push(0, NULL);
+    }
     return;
   }
 
@@ -1212,6 +1309,21 @@ static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
     return;
   }
 
+  if (settings_sync_stt_enabled_from_iter(iter)) {
+    rw->stt_synced_this_appear = true;
+    if (rw->watch_ready_timer) {
+      app_timer_cancel(rw->watch_ready_timer);
+      rw->watch_ready_timer = NULL;
+    }
+  }
+
+  Tuple *quiet_ready = dict_find(iter, MESSAGE_KEY_QUIET_READY);
+  if (quiet_ready && rw->ptt_checking_stt) {
+    prv_cancel_ptt_check(rw);
+    prv_start_inplace_ptt_resolved(rw, true);
+    return;
+  }
+
   if (rw->voice_state == VoiceIdle) {
     return;
   }
@@ -1271,8 +1383,17 @@ static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
   if (stt_fallback && round_ok) {
     prv_cancel_inplace_ptt(rw, false);
     prv_restore_backlight(true);
-    prv_show_notice(rw, i18n_is_chinese() ? "未识别到语音 · 重试" : "NO SPEECH · RETRY");
-    vibes_short_pulse();
+    if (!settings_get_stt_enabled()) {
+      // Phone reported STT is unconfigured: hand off directly to system dictation.
+      rw->pending_dictation_push = true;
+      if (rw->push_session_timer) {
+        app_timer_cancel(rw->push_session_timer);
+      }
+      rw->push_session_timer = app_timer_register(1, prv_deferred_push_session_cb, rw);
+    } else {
+      prv_show_notice(rw, i18n_is_chinese() ? "未识别到语音 · 重试" : "NO SPEECH · RETRY");
+      vibes_short_pulse();
+    }
     return;
   }
 }
@@ -1406,6 +1527,10 @@ static void prv_select_long_clicked(ClickRecognizerRef recognizer, void *context
 static void prv_back_clicked(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   RootWindow *rw = (RootWindow *)context;
+  if (rw->ptt_checking_stt) {
+    prv_cancel_ptt_check(rw);
+    return;
+  }
   if (rw->voice_state != VoiceIdle) {
     prv_cancel_inplace_ptt(rw, true);
     return;
