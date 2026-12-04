@@ -1,3 +1,0 @@
-Mica can use your location for more relevant answers. Your location may be sent to your selected AI provider, Open-Meteo, Nominatim, or the map service as needed for the requested feature. Location is not sent to a Mica helper service. This can be changed later in the app config page.
-
-Can Mica access your location?

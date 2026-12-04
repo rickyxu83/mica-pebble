@@ -1,852 +1,91 @@
 [
   {
     "type": "heading",
-    "id": "H_TITLE",
-    "defaultValue": "Mica",
-    "size": 1
-  },
-  {
-    "type": "text",
-    "id": "INTRO_TEXT",
-    "defaultValue": "选好服务商、填入密钥就能用。密钥只保存在本手机，请求直接发往服务商，不经过任何 Mica 服务器。其余选项都在下方「高级设置」里，不折腾也能正常用。"
+    "defaultValue": "Mica v0.4"
   },
   {
     "type": "section",
     "items": [
       {
         "type": "heading",
-        "id": "H_BASIC",
-        "defaultValue": "基础设置"
+        "defaultValue": "AI & STT"
       },
       {
         "type": "select",
-        "id": "UI_LANGUAGE",
-        "messageKey": "UI_LANGUAGE",
-        "label": "手表与设置页语言",
-        "description": "切换后重新打开 Mica 生效；设置页语言在重新打开本页后生效。已内置中文字体，无需安装语言包。",
+        "messageKey": "ui_lang",
+        "id": "ui_lang",
+        "label": "语言 / Language",
         "defaultValue": "1",
         "options": [
-          {
-            "label": "简体中文",
-            "value": "1"
-          },
-          {
-            "label": "English",
-            "value": "0"
-          }
+          { "label": "简体中文", "value": "1" },
+          { "label": "English", "value": "0" }
         ]
       },
       {
         "type": "select",
-        "id": "LLM_PROVIDER",
-        "messageKey": "LLM_PROVIDER",
+        "messageKey": "llm_provider",
+        "id": "llm_provider",
         "label": "AI 服务商",
-        "description": "密钥只保存在手机本地，请求直接发往所选服务商，无订阅费。",
         "defaultValue": "gemini",
         "options": [
-          {
-            "label": "Google Gemini",
-            "value": "gemini"
-          },
-          {
-            "label": "OpenAI 兼容（DeepSeek / Kimi / Qwen / Ollama…）",
-            "value": "openai"
-          },
-          {
-            "label": "Anthropic Claude",
-            "value": "claude"
-          }
+          { "label": "Google Gemini", "value": "gemini" },
+          { "label": "OpenAI 兼容", "value": "openai" },
+          { "label": "Anthropic Claude", "value": "claude" }
         ]
       },
       {
         "type": "select",
-        "id": "OPENAI_SERVICE",
-        "messageKey": "OPENAI_SERVICE",
-        "label": "兼容服务",
-        "description": "选择后自动填入官方地址和推荐模型，通常只需再填密钥。",
-        "defaultValue": "deepseek",
-        "options": [
-          {
-            "label": "DeepSeek（推荐）",
-            "value": "deepseek"
-          },
-          {
-            "label": "OpenAI",
-            "value": "openai"
-          },
-          {
-            "label": "Kimi / Moonshot 开放平台",
-            "value": "kimi"
-          },
-          {
-            "label": "Kimi 编程版（kimi.com 订阅）",
-            "value": "kimicoding"
-          },
-          {
-            "label": "通义千问 Qwen",
-            "value": "qwen"
-          },
-          {
-            "label": "OpenRouter",
-            "value": "openrouter"
-          },
-          {
-            "label": "Ollama（本机）",
-            "value": "ollama"
-          },
-          {
-            "label": "LM Studio（本机）",
-            "value": "lmstudio"
-          },
-          {
-            "label": "其他 OpenAI 兼容端点",
-            "value": "custom"
-          }
-        ]
-      },
-      {
-        "type": "input",
-        "id": "GEMINI_API_KEY",
-        "messageKey": "GEMINI_API_KEY",
-        "label": "Gemini API 密钥",
-        "description": "仅保存在手机本地。",
-        "defaultValue": "",
-        "attributes": {
-          "type": "password",
-          "autocomplete": "off",
-          "autocapitalize": "off",
-          "spellcheck": "false"
-        }
-      },
-      {
-        "type": "input",
-        "id": "OPENAI_API_KEY",
-        "messageKey": "OPENAI_API_KEY",
-        "label": "API 密钥（OpenAI 兼容）",
-        "description": "仅保存在手机本地。Ollama / LM Studio 可填任意非空占位符。",
-        "defaultValue": "",
-        "attributes": {
-          "type": "password",
-          "autocomplete": "off",
-          "autocapitalize": "off",
-          "spellcheck": "false"
-        }
-      },
-      {
-        "type": "input",
-        "id": "OPENAI_BASE_URL",
-        "messageKey": "OPENAI_BASE_URL",
-        "label": "API 地址（自定义/本机服务必填）",
-        "description": "自定义端点需兼容 /v1/chat/completions；本机服务填局域网地址。",
-        "defaultValue": ""
-      },
-      {
-        "type": "input",
-        "id": "OPENAI_MODEL",
-        "messageKey": "OPENAI_MODEL",
-        "label": "模型（自定义/本机服务必填）",
-        "description": "示例：gpt-4o-mini · deepseek-chat · moonshot-v1-8k · qwen-plus · llama3.1",
-        "defaultValue": "deepseek-chat"
-      },
-      {
-        "type": "input",
-        "id": "CLAUDE_API_KEY",
-        "messageKey": "CLAUDE_API_KEY",
-        "label": "Claude API 密钥",
-        "description": "仅保存在手机本地。",
-        "defaultValue": "",
-        "attributes": {
-          "type": "password",
-          "autocomplete": "off",
-          "autocapitalize": "off",
-          "spellcheck": "false"
-        }
-      },
-      {
-        "type": "heading",
-        "id": "H_STT",
-        "defaultValue": "语音转写（可选）"
-      },
-      {
-        "type": "text",
-        "id": "STT_INTRO",
-        "defaultValue": "不配也能用：留空时自动使用手机自带的免费听写；配置服务商后手表麦克风音频直传转写，识别更准、说完自动发送。"
-      },
-      {
-        "type": "select",
-        "id": "STT_PROVIDER",
-        "messageKey": "STT_PROVIDER",
+        "messageKey": "stt_provider",
+        "id": "stt_provider",
         "label": "STT 服务商",
-        "description": "选预置服务商会自动填好接口地址和模型，只需再填密钥。",
         "defaultValue": "custom",
         "options": [
-          {
-            "label": "硅基流动 SiliconFlow",
-            "value": "siliconflow"
-          },
-          {
-            "label": "Groq",
-            "value": "groq"
-          },
-          {
-            "label": "OpenAI",
-            "value": "openai"
-          },
-          {
-            "label": "Google Gemini（复用上方 LLM 密钥）",
-            "value": "gemini"
-          },
-          {
-            "label": "自定义",
-            "value": "custom"
-          }
+          { "label": "硅基流动 SiliconFlow", "value": "siliconflow" },
+          { "label": "Groq", "value": "groq" },
+          { "label": "OpenAI", "value": "openai" },
+          { "label": "Google Gemini", "value": "gemini" },
+          { "label": "自定义", "value": "custom" }
         ]
       },
       {
         "type": "input",
-        "id": "STT_API_KEY",
-        "messageKey": "STT_API_KEY",
-        "label": "STT API 密钥",
-        "description": "仅保存在手机本地，不传给手表。Gemini 服务商留空时自动复用上方 LLM 密钥。",
-        "defaultValue": "",
-        "attributes": {
-          "type": "password",
-          "autocomplete": "off",
-          "autocapitalize": "off",
-          "spellcheck": "false"
-        }
-      },
-      {
-        "type": "text",
-        "id": "STT_KEY_HELP",
-        "defaultValue": "自定义：在你的 Whisper 兼容服务商处创建 API 密钥后填入上方。"
-      },
-      {
-        "type": "heading",
-        "id": "H_BACKLIGHT",
-        "defaultValue": "背光"
+        "messageKey": "stt_api_key",
+        "id": "stt_api_key",
+        "label": "STT API Key",
+        "defaultValue": ""
       },
       {
         "type": "select",
-        "id": "BACKLIGHT_MODE",
-        "messageKey": "BACKLIGHT_MODE",
+        "messageKey": "backlight_mode",
+        "id": "backlight_mode",
         "label": "背光模式",
-        "description": "控制进入 Mica 前台期间的背光开关策略，保存后立即生效。常亮模式会略增耗电。",
         "defaultValue": "1",
         "options": [
-          {
-            "label": "常亮（默认）",
-            "value": "1"
-          },
-          {
-            "label": "跟随系统",
-            "value": "2"
-          },
-          {
-            "label": "关闭",
-            "value": "3"
-          }
+          { "label": "常亮（默认）", "value": "1" },
+          { "label": "跟随系统", "value": "2" },
+          { "label": "关闭", "value": "3" }
         ]
       },
       {
         "type": "select",
-        "id": "REC_BACKLIGHT_COLOR",
-        "messageKey": "REC_BACKLIGHT_COLOR",
+        "messageKey": "backlight_color",
+        "id": "backlight_color",
         "label": "背光颜色",
-        "description": "待机、对话与录音统一使用的 RGB 背光色调（录音时随声音明暗呼吸），保存后立即生效。",
         "defaultValue": "3",
         "options": [
-          {
-            "label": "琥珀（默认）",
-            "value": "3"
-          },
-          {
-            "label": "红色",
-            "value": "1"
-          },
-          {
-            "label": "绿色",
-            "value": "2"
-          },
-          {
-            "label": "白色",
-            "value": "4"
-          },
-          {
-            "label": "青色",
-            "value": "5"
-          },
-          {
-            "label": "蓝色",
-            "value": "6"
-          },
-          {
-            "label": "紫色",
-            "value": "7"
-          }
+          { "label": "琥珀（默认）", "value": "3" },
+          { "label": "红色", "value": "1" },
+          { "label": "绿色", "value": "2" },
+          { "label": "白色", "value": "4" },
+          { "label": "青色", "value": "5" },
+          { "label": "蓝色", "value": "6" },
+          { "label": "紫色", "value": "7" }
         ]
-      },
-      {
-        "type": "toggle",
-        "id": "SHOW_ADVANCED",
-        "messageKey": "SHOW_ADVANCED",
-        "label": "高级设置",
-        "description": "展开模型、端点、语音细节、个性化与诊断选项。普通使用无需开启。",
-        "defaultValue": false
-      }
-    ]
-  },
-  {
-    "type": "section",
-    "items": [
-      {
-        "type": "heading",
-        "id": "H_ADV_ASSISTANT",
-        "defaultValue": "助手"
-      },
-      {
-        "type": "select",
-        "id": "ASSISTANT_RUNTIME",
-        "messageKey": "ASSISTANT_RUNTIME",
-        "label": "运行时",
-        "description": "默认 Companionless：只用手表 App 和手机即可运行，无需安装额外 companion。",
-        "defaultValue": "companionless",
-        "options": [
-          {
-            "label": "自动",
-            "value": "automatic"
-          },
-          {
-            "label": "Companionless",
-            "value": "companionless"
-          },
-          {
-            "label": "Android companion",
-            "value": "android"
-          }
-        ]
-      },
-      {
-        "type": "input",
-        "id": "GEMINI_MODEL",
-        "messageKey": "GEMINI_MODEL",
-        "label": "Gemini 模型",
-        "description": "助手运行时使用的 Gemini API 模型。",
-        "defaultValue": "gemini-3.1-flash-lite"
-      },
-      {
-        "type": "input",
-        "id": "CLAUDE_MODEL",
-        "messageKey": "CLAUDE_MODEL",
-        "label": "Claude 模型",
-        "description": "示例：claude-sonnet-4-5 · claude-haiku-4-5",
-        "defaultValue": "claude-sonnet-4-5"
-      },
-      {
-        "type": "input",
-        "id": "GEMINI_MONTHLY_BUDGET_USD",
-        "messageKey": "GEMINI_MONTHLY_BUDGET_USD",
-        "label": "Gemini 月预算（美元）",
-        "description": "仅用于 Mica 用量页的本地估算，以 Google AI Studio 账单为准。",
-        "defaultValue": "10"
-      },
-      {
-        "type": "input",
-        "id": "USER_PROFILE_CONTEXT",
-        "messageKey": "USER_PROFILE_CONTEXT",
-        "label": "助手记忆",
-        "description": "可选的个人备注，如称呼、时区、家人名字、宠物或偏好。仅保存在手机本地。",
-        "defaultValue": ""
-      },
-      {
-        "type": "heading",
-        "id": "H_ADV_VOICE",
-        "defaultValue": "语音"
-      },
-      {
-        "type": "input",
-        "id": "STT_BASE_URL",
-        "messageKey": "STT_BASE_URL",
-        "label": "STT 接口地址",
-        "description": "兼容 /v1/audio/transcriptions 的地址，例如 https://api.openai.com/v1 或局域网 Faster-Whisper 地址；留空使用系统听写。",
-        "defaultValue": ""
-      },
-      {
-        "type": "input",
-        "id": "STT_MODEL",
-        "messageKey": "STT_MODEL",
-        "label": "STT 模型",
-        "description": "示例：whisper-1 · whisper-large-v3 · gpt-4o-mini-transcribe",
-        "defaultValue": "whisper-1"
-      },
-      {
-        "type": "select",
-        "id": "STT_LANGUAGE",
-        "messageKey": "STT_LANGUAGE",
-        "label": "转写语言",
-        "description": "跟随界面：按界面语言提示（中英文混说时可能误判）；自动检测：交给服务端判断；或锁定一种语言。",
-        "defaultValue": "ui",
-        "options": [
-          {
-            "label": "跟随界面语言",
-            "value": "ui"
-          },
-          {
-            "label": "自动检测",
-            "value": "auto"
-          },
-          {
-            "label": "中文 (zh)",
-            "value": "zh"
-          },
-          {
-            "label": "English (en)",
-            "value": "en"
-          }
-        ]
-      },
-      {
-        "type": "input",
-        "id": "STT_PROMPT",
-        "messageKey": "STT_PROMPT",
-        "label": "识别热词（可选）",
-        "description": "传给 Whisper 兼容端点的提示词，提高指令词汇命中率；留空使用内置命令词表（闹钟/倒计时/找手机等）。",
-        "defaultValue": ""
-      },
-      {
-        "type": "input",
-        "id": "TTS_BASE_URL",
-        "messageKey": "TTS_BASE_URL",
-        "label": "TTS 播报地址（试验）",
-        "description": "兼容 OpenAI /v1/audio/speech 的地址；配置后设置计时器/闹钟成功时通过手表扬声器播报短确认语。留空关闭。",
-        "defaultValue": ""
-      },
-      {
-        "type": "input",
-        "id": "TTS_API_KEY",
-        "messageKey": "TTS_API_KEY",
-        "label": "TTS API 密钥",
-        "description": "仅保存在手机本地；留空时复用 STT 密钥。",
-        "defaultValue": "",
-        "attributes": {
-          "type": "password",
-          "autocomplete": "off",
-          "autocapitalize": "off",
-          "spellcheck": "false"
-        }
-      },
-      {
-        "type": "input",
-        "id": "TTS_MODEL",
-        "messageKey": "TTS_MODEL",
-        "label": "TTS 模型",
-        "description": "示例：tts-1 · gpt-4o-mini-tts",
-        "defaultValue": "tts-1"
-      },
-      {
-        "type": "input",
-        "id": "TTS_VOICE",
-        "messageKey": "TTS_VOICE",
-        "label": "TTS 音色",
-        "description": "示例：alloy · nova · shimmer",
-        "defaultValue": "alloy"
-      },
-      {
-        "type": "heading",
-        "id": "H_ADV_PERSONAL",
-        "defaultValue": "个性化"
-      },
-      {
-        "type": "select",
-        "id": "THEME_COLOUR",
-        "messageKey": "THEME_COLOUR",
-        "label": "主题颜色",
-        "description": "页面底色与品牌色。切换后重新打开 Mica 全面生效。",
-        "defaultValue": "1",
-        "options": [
-          {
-            "label": "薰衣草紫",
-            "value": "1"
-          },
-          {
-            "label": "天蓝",
-            "value": "2"
-          },
-          {
-            "label": "薄荷绿",
-            "value": "3"
-          },
-          {
-            "label": "蜜瓜粉",
-            "value": "4"
-          }
-        ]
-      },
-      {
-        "type": "select",
-        "id": "IDLE_EXIT_TIMEOUT",
-        "messageKey": "IDLE_EXIT_TIMEOUT",
-        "label": "待机自动返回表盘",
-        "description": "停留在首页无操作时自动退出 Mica 回到表盘。离开首页停止计时，回到首页重新计时。",
-        "defaultValue": "30",
-        "options": [
-          {
-            "label": "30 秒（默认）",
-            "value": "30"
-          },
-          {
-            "label": "1 分钟",
-            "value": "60"
-          },
-          {
-            "label": "20 秒",
-            "value": "20"
-          },
-          {
-            "label": "15 秒",
-            "value": "15"
-          },
-          {
-            "label": "关闭",
-            "value": "0"
-          }
-        ]
-      },
-      {
-        "type": "select",
-        "id": "languageCode",
-        "messageKey": "LANGUAGE_CODE",
-        "label": "AI 回复语言",
-        "description": "控制 AI 回复语言，自动会跟随提问语言。",
-        "defaultValue": "zh_CN",
-        "options": [
-          {
-            "label": "自动",
-            "value": ""
-          },
-          {
-            "label": "简体中文",
-            "value": "zh_CN"
-          },
-          {
-            "label": "繁體中文",
-            "value": "zh_TW"
-          },
-          {
-            "label": "Afrikaans",
-            "value": "af_ZA"
-          },
-          {
-            "label": "Bahasa Indonesia",
-            "value": "id_ID"
-          },
-          {
-            "label": "Bahasa Melayu",
-            "value": "ms_MY"
-          },
-          {
-            "label": "Čeština",
-            "value": "cs_CZ"
-          },
-          {
-            "label": "Dansk",
-            "value": "da_DK"
-          },
-          {
-            "label": "Deutsch",
-            "value": "de_DE"
-          },
-          {
-            "label": "English",
-            "value": "en_US"
-          },
-          {
-            "label": "Español",
-            "value": "es_ES"
-          },
-          {
-            "label": "Filipino",
-            "value": "fil_PH"
-          },
-          {
-            "label": "Français",
-            "value": "fr_FR"
-          },
-          {
-            "label": "Galego",
-            "value": "gl_ES"
-          },
-          {
-            "label": "Hrvatski",
-            "value": "hr_HR"
-          },
-          {
-            "label": "Íslenska",
-            "value": "is_IS"
-          },
-          {
-            "label": "Italiano",
-            "value": "it_IT"
-          },
-          {
-            "label": "Kiswahili",
-            "value": "sw_TZ"
-          },
-          {
-            "label": "Latviešu",
-            "value": "lv_LV"
-          },
-          {
-            "label": "Lietuvių",
-            "value": "lt_LT"
-          },
-          {
-            "label": "Magyar",
-            "value": "hu_HU"
-          },
-          {
-            "label": "Nederlands",
-            "value": "nl_NL"
-          },
-          {
-            "label": "Norsk",
-            "value": "no_NO"
-          },
-          {
-            "label": "Polski",
-            "value": "pl_PL"
-          },
-          {
-            "label": "Português",
-            "value": "pt_PT"
-          },
-          {
-            "label": "Română",
-            "value": "ro_RO"
-          },
-          {
-            "label": "Русский",
-            "value": "ru_RU"
-          },
-          {
-            "label": "Slovenčina",
-            "value": "sk_SK"
-          },
-          {
-            "label": "Slovenščina",
-            "value": "sl_SI"
-          },
-          {
-            "label": "Suomi",
-            "value": "fi_FI"
-          },
-          {
-            "label": "Svenska",
-            "value": "sv_SE"
-          },
-          {
-            "label": "Türkçe",
-            "value": "tr_TR"
-          },
-          {
-            "label": "IsiZulu",
-            "value": "zu-ZA"
-          }
-        ]
-      },
-      {
-        "type": "select",
-        "id": "unitPreference",
-        "messageKey": "UNIT_PREFERENCE",
-        "label": "单位偏好",
-        "description": "你偏好的单位制。选两者时两种单位都会给出。",
-        "defaultValue": "",
-        "options": [
-          {
-            "label": "自动",
-            "value": ""
-          },
-          {
-            "label": "公制",
-            "value": "metric"
-          },
-          {
-            "label": "英制",
-            "value": "imperial"
-          },
-          {
-            "label": "英国",
-            "value": "uk"
-          },
-          {
-            "label": "两者",
-            "value": "both"
-          }
-        ]
-      },
-      {
-        "type": "heading",
-        "id": "H_ADV_BEHAVIOUR",
-        "defaultValue": "行为"
-      },
-      {
-        "type": "select",
-        "id": "ALARM_VIBE_PATTERN",
-        "messageKey": "ALARM_VIBE_PATTERN",
-        "label": "闹钟震动",
-        "defaultValue": "5",
-        "options": [
-          {
-            "label": "Reveille",
-            "value": "1"
-          },
-          {
-            "label": "Mario",
-            "value": "2"
-          },
-          {
-            "label": "Nudge Nudge",
-            "value": "3"
-          },
-          {
-            "label": "Jackhammer",
-            "value": "4"
-          },
-          {
-            "label": "标准",
-            "value": "5"
-          }
-        ]
-      },
-      {
-        "type": "select",
-        "id": "TIMER_VIBE_PATTERN",
-        "messageKey": "TIMER_VIBE_PATTERN",
-        "label": "计时器震动",
-        "defaultValue": "5",
-        "options": [
-          {
-            "label": "Reveille",
-            "value": "1"
-          },
-          {
-            "label": "Mario",
-            "value": "2"
-          },
-          {
-            "label": "Nudge Nudge",
-            "value": "3"
-          },
-          {
-            "label": "Jackhammer",
-            "value": "4"
-          },
-          {
-            "label": "标准",
-            "value": "5"
-          }
-        ]
-      },
-      {
-        "type": "select",
-        "id": "QUICK_LAUNCH_BEHAVIOUR",
-        "messageKey": "QUICK_LAUNCH_BEHAVIOUR",
-        "label": "快速启动行为",
-        "description": "通过 Quick Launch 启动 Mica 时的行为。「开始对话」会立即开始聆听；「保持开启」时闲置一分钟后退出；「打开主页」与从应用列表启动相同。",
-        "defaultValue": "1",
-        "options": [
-          {
-            "label": "开始对话并超时退出",
-            "value": "1"
-          },
-          {
-            "label": "开始对话并保持开启",
-            "value": "2"
-          },
-          {
-            "label": "打开主页",
-            "value": "3"
-          }
-        ]
-      },
-      {
-        "type": "toggle",
-        "id": "CONFIRM_TRANSCRIPTS",
-        "messageKey": "CONFIRM_TRANSCRIPTS",
-        "defaultValue": false,
-        "label": "回复前确认输入",
-        "description": "开启后，每次听写完都会先让你确认识别内容，确认后 Mica 才执行。关闭时直接按识别结果回复。"
-      },
-      {
-        "type": "toggle",
-        "id": "QUIET_LISTEN",
-        "messageKey": "QUIET_LISTEN",
-        "defaultValue": true,
-        "label": "听写时自动勿扰",
-        "description": "开始听写前自动开启手表勿扰并隐藏通知，听写结束恢复原状，避免通知打断听写。插件不可用时自动跳过，不影响听写。"
-      },
-      {
-        "type": "heading",
-        "id": "H_ADV_PERMISSIONS",
-        "defaultValue": "权限"
-      },
-      {
-        "type": "toggle",
-        "id": "LOCATION_ENABLED",
-        "messageKey": "LOCATION_ENABLED",
-        "defaultValue": true,
-        "label": "允许位置访问",
-        "description": "Mica 可使用你的位置提供本地天气、交通等与场景相关的信息。"
-      },
-      {
-        "type": "heading",
-        "id": "H_ADV_DIAG",
-        "defaultValue": "诊断"
-      },
-      {
-        "type": "toggle",
-        "id": "DIAGNOSTICS_ENABLED",
-        "messageKey": "DIAGNOSTICS_ENABLED",
-        "label": "诊断日志",
-        "description": "开启后才收集诊断记录；关闭时不记录任何事件。默认关闭。",
-        "defaultValue": false
-      },
-      {
-        "type": "toggle",
-        "id": "STT_LEVEL_ENABLED",
-        "messageKey": "STT_LEVEL_ENABLED",
-        "label": "录音指针音量回传（低频节能）",
-        "description": "默认开启（已降频至约 3.8 Hz 避免抢占蓝牙音频上行）；如仍遇蓝牙丢包可关闭此项做纯净上行对照。",
-        "defaultValue": true
-      },
-      {
-        "type": "text",
-        "id": "DIAG_INFO",
-        "defaultValue": "本机记录的近期会话事件：提问、工具决策、手表回复与错误。仅保存在本地，不会发送到任何地方。出错时可把下方文本复制到问题报告中。"
-      },
-      {
-        "type": "text",
-        "id": "DIAGNOSTICS_TEXT",
-        "defaultValue": "暂无诊断记录。"
-      },
-      {
-        "type": "button",
-        "id": "DIAGNOSTICS_REFRESH",
-        "defaultValue": "刷新诊断日志"
-      },
-      {
-        "type": "toggle",
-        "id": "CLEAR_DIAGNOSTICS",
-        "messageKey": "CLEAR_DIAGNOSTICS",
-        "label": "清空诊断日志",
-        "description": "开启此项并点保存，即可抹除已记录的诊断事件。",
-        "defaultValue": false
       }
     ]
   },
   {
     "type": "submit",
-    "id": "SUBMIT",
     "defaultValue": "保存"
   }
 ]

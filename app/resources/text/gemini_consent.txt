@@ -1,1 +1,0 @@
-Mica uses the Gemini API key you configure when Gemini is selected. Your prompts are sent from your phone to Google Gemini, not to a Mica-hosted helper service. Android enhanced mode, if enabled, may process requests through the Android companion. If you do not agree, choose another provider or do not use Mica.

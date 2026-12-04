@@ -1,7 +1,7 @@
 {
   "name": "mica",
-  "author": "Thomas Bolger and Mica contributors",
-  "version": "0.3.18",
+  "author": "Mica contributors",
+  "version": "0.4.0",
   "keywords": [
     "pebble-app"
   ],
@@ -22,37 +22,27 @@
     "usesPermissions": [
       {
         "name": "Internet",
-        "reason": "To connect to your chosen AI provider, weather, and map services.",
+        "reason": "To connect to your chosen AI, speech-to-text, and weather services.",
         "required": true
       },
       {
         "name": "LocalNetwork",
-        "reason": "To use local OpenAI-compatible servers such as Ollama or LM Studio.",
+        "reason": "To use local OpenAI-compatible servers or optional LAN WAV forensic upload.",
         "required": false
       },
       {
         "name": "Location",
-        "reason": "To provide local weather, nearby places, and location-aware answers when enabled.",
+        "reason": "To provide local weather and location-aware answers when enabled.",
         "required": false
       },
       {
         "name": "Timeline",
-        "reason": "To create the reminders you request.",
-        "required": false
-      },
-      {
-        "name": "ShowNotifications",
-        "reason": "To show setup and reminder notifications on your watch.",
-        "required": false
-      },
-      {
-        "name": "LegacyPebbleKit",
-        "reason": "To communicate with the optional Android companion.",
+        "reason": "To mirror local reminders to your Pebble Timeline when available.",
         "required": false
       },
       {
         "name": "WatchMicrophone",
-        "reason": "To stream raw watch microphone audio to your configured speech-to-text endpoint.",
+        "reason": "To capture watch microphone audio for your configured speech-to-text service.",
         "required": false
       }
     ],
@@ -62,167 +52,49 @@
     "watchapp": {
       "watchface": false
     },
-    "companionApp": {
-      "android": {
-        "url": "https://github.com/tombolger/Billy",
-        "apps": [
-          {
-            "package": "com.tombo.billyassistant.companion"
-          }
-        ]
-      }
-    },
     "messageKeys": [
-      "CHAT",
-      "FUNCTION",
-      "PROMPT",
-      "PROMPT_CONTEXT",
-      "CLOSE_CODE",
-      "CLOSE_REASON",
-      "CLOSE_WAS_CLEAN",
+      "REQ_ID",
+      "SYS_READY",
+      "SYS_CONFIG_STATE",
+      "SYS_QUIET_REQ",
+      "SYS_QUIET_ACK",
+      "SYS_PING_REQ",
+      "SYS_PING_RES",
+      "SYS_ERROR",
+      "CFG_UI_LANG",
+      "CFG_THEME",
+      "CFG_BACKLIGHT_MODE",
+      "CFG_BACKLIGHT_COLOR",
+      "CFG_IDLE_EXIT_SEC",
+      "CFG_QUICK_LAUNCH",
+      "CFG_ALARM_VIBE",
+      "CFG_TIMER_VIBE",
+      "CFG_FLAGS",
+      "CFG_APPLY_PREVIEW",
+      "VOICE_ROUND",
+      "VOICE_START",
+      "VOICE_CHUNK",
+      "VOICE_END",
+      "VOICE_CANCEL",
+      "VOICE_TEXT",
+      "VOICE_ERROR",
+      "VOICE_FALLBACK",
+      "CHAT_PROMPT",
+      "CHAT_THREAD_ID",
+      "CHAT_CHUNK",
       "CHAT_DONE",
-      "THREAD_ID",
-      "SET_ALARM_TIME",
-      "SET_ALARM_IS_TIMER",
-      "SET_ALARM_RESULT",
-      "GET_ALARM_OR_TIMER",
-      "GET_ALARM_RESULT[9]",
-      "ACTION_REMINDER_WAS_SET",
-      "CURRENT_TIME",
-      "CANCEL_ALARM_TIME",
-      "CANCEL_ALARM_IS_TIMER",
-      "LANGUAGE_CODE",
-      "UNIT_PREFERENCE",
-      "QUOTA_REQUEST",
-      "QUOTA_RESPONSE_USED",
-      "QUOTA_RESPONSE_REMAINING",
-      "QUOTA_RESPONSE_TEXT",
-      "LOCATION_ENABLED",
-      "WARNING",
-      "WEATHER_WIDGET",
-      "WEATHER_WIDGET_DAY_HIGH",
-      "WEATHER_WIDGET_DAY_LOW",
-      "WEATHER_WIDGET_DAY_ICON",
-      "WEATHER_WIDGET_LOCATION",
-      "WEATHER_WIDGET_DAY_SUMMARY",
-      "WEATHER_WIDGET_TEMP_UNIT",
-      "WEATHER_WIDGET_DAY_OF_WEEK",
-      "WEATHER_WIDGET_CURRENT_TEMP",
-      "WEATHER_WIDGET_FEELS_LIKE",
-      "WEATHER_WIDGET_WIND_SPEED",
-      "WEATHER_WIDGET_WIND_SPEED_UNIT",
-      "WEATHER_WIDGET_MULTI_DAY[3]",
-      "WEATHER_WIDGET_MULTI_ICON[3]",
-      "WEATHER_WIDGET_MULTI_HIGH[3]",
-      "WEATHER_WIDGET_MULTI_LOW[3]",
-      "REMINDER_LIST_REQUEST",
-      "REMINDER_COUNT",
-      "REMINDER_TEXT",
-      "REMINDER_ID",
-      "REMINDER_TIME",
-      "REMINDER_DELETE",
-      "ACTION_REMINDER_DELETED",
-      "SET_ALARM_NAME",
-      "GET_ALARM_NAME[9]",
-      "TIMER_WIDGET",
-      "TIMER_WIDGET_TARGET_TIME",
-      "TIMER_WIDGET_NAME",
-      "HIGHLIGHT_WIDGET",
-      "HIGHLIGHT_WIDGET_PRIMARY",
-      "HIGHLIGHT_WIDGET_SECONDARY",
-      "QUOTA_HAS_SUBSCRIPTION",
-      "QUOTA_IS_GEMINI_API",
-      "QUICK_LAUNCH_BEHAVIOUR",
-      "TIMER_VIBE_PATTERN",
-      "ALARM_VIBE_PATTERN",
-      "COBBLE_WARNING",
-      "IMAGE_WIDTH",
-      "IMAGE_HEIGHT",
-      "IMAGE_START_BYTE_SIZE",
-      "IMAGE_CHUNK_OFFSET",
-      "IMAGE_CHUNK_DATA",
-      "IMAGE_COMPLETE",
-      "IMAGE_ID",
-      "MAP_WIDGET",
-      "MAP_WIDGET_IMAGE_ID",
-      "MAP_WIDGET_USER_LOCATION",
-      "CLARIFY_WIDGET",
-      "CLARIFY_QUESTION",
-      "CLARIFY_CONTEXT",
-      "CLARIFY_OPTION_COUNT",
-      "CLARIFY_OPTION_0",
-      "CLARIFY_OPTION_1",
-      "CLARIFY_OPTION_2",
-      "CLARIFY_OPTION_3",
-      "CONFIRM_TRANSCRIPTS",
-      "ACTION_SETTINGS_UPDATED",
-      "ASSISTANT_RUNTIME",
-      "GEMINI_API_KEY",
-      "GEMINI_MODEL",
-      "GEMINI_MONTHLY_BUDGET_USD",
-      "USER_PROFILE_CONTEXT",
-      "WATCH_PROMPT",
-      "WATCH_READY",
-      "ANDROID_COMPANION_READY",
-      "ANDROID_REQUEST_ID",
-      "LLM_PROVIDER",
-      "OPENAI_API_KEY",
-      "OPENAI_BASE_URL",
-      "OPENAI_MODEL",
-      "OPENAI_SERVICE",
-      "AI_TEST_REQUEST",
-      "SHOW_ADVANCED",
-      "USE_SYSTEM_CJK_FONT",
-      "NOMINATIM_BASE_URL",
-      "STATIC_MAP_BASE_URL",
-      "CLAUDE_API_KEY",
-      "CLAUDE_MODEL",
-      "UI_LANGUAGE",
-      "THEME_COLOUR",
-      "IDLE_EXIT_TIMEOUT",
-      "CLEAR_DIAGNOSTICS",
-      "QUIET_LISTEN",
-      "QUIET_START",
-      "QUIET_STOP",
-      "QUIET_READY",
-      "DIAGNOSTICS_ENABLED",
-      "SET_ALARM_REPEAT",
-      "HEALTH_REQUEST",
-      "HEALTH_STEPS_TODAY",
-      "HEALTH_SLEEP_MINUTES",
-      "HEALTH_SLEEP_RESTFUL_MINUTES",
-      "HEALTH_RESTING_HR",
-      "HEALTH_CURRENT_HR",
-      "HEALTH_ACTIVE_MINUTES_TODAY",
-      "HEALTH_DISTANCE_TODAY",
-      "HEALTH_WORKOUT_COUNT_7D",
-      "HEALTH_LAST_WORKOUT_AGO_MINUTES",
-      "HEALTH_LAST_WORKOUT_DURATION_MINUTES",
-      "STT_ENABLED",
-      "STT_BASE_URL",
-      "STT_API_KEY",
-      "STT_MODEL",
-      "STT_RESULT",
-      "STT_FALLBACK",
-      "STT_CANCEL",
-      "STT_ROUND",
-      "STT_LEVEL",
-      "STT_END",
-      "STT_STOP_REASON",
-      "STT_CAP_START",
-      "STT_CAP_DATA",
-      "STT_CAP_END",
-      "CONFIG_OPEN",
-      "CONFIG_CLOSED",
-      "REC_BACKLIGHT_COLOR",
-      "TTS_BASE_URL",
-      "TTS_API_KEY",
-      "TTS_MODEL",
-      "TTS_VOICE",
-      "AUDIO_OUT_START",
-      "AUDIO_OUT_CHUNK",
-      "AUDIO_OUT_END",
-      "BACKLIGHT_MODE"
+      "CHAT_STATUS",
+      "CARD_TYPE",
+      "CARD_DATA",
+      "CARD_CLARIFY_CTX",
+      "CARD_CLARIFY_ANS",
+      "SCHED_OP",
+      "SCHED_KIND",
+      "SCHED_ID",
+      "SCHED_META",
+      "SCHED_RESULT",
+      "HEALTH_REQ",
+      "HEALTH_DATA"
     ],
     "resources": {
       "media": [
@@ -233,158 +105,38 @@
           "type": "bitmap"
         },
         {
-          "file": "icons/question_icon.png",
-          "name": "QUESTION_ICON",
-          "type": "bitmap"
-        },
-        {
-          "file": "icons/dictation_icon.png",
-          "name": "DICTATION_ICON",
-          "type": "bitmap"
-        },
-        {
-          "file": "icons/more_icon.png",
-          "name": "MORE_ICON",
-          "type": "bitmap"
-        },
-        {
-          "file": "button_indicator.png",
-          "name": "BUTTON_INDICATOR",
-          "type": "bitmap"
-        },
-        {
           "file": "images/mica_mark.png",
           "name": "MICA_MARK",
           "type": "bitmap"
         },
         {
+          "file": "images/mica_mark_about.png",
+          "name": "MICA_MARK_ABOUT",
+          "type": "bitmap"
+        },
+        {
+          "file": "fonts/MICA_ZH_18.pbf",
+          "name": "FONT_MICA_ZH_18",
+          "type": "raw"
+        },
+        {
           "file": "icons/clock.pdc",
-          "name": "CLOCK_ICON",
-          "type": "raw"
-        },
-        {
-          "file": "icons/cog.pdc",
-          "name": "COG_ICON",
-          "type": "raw"
-        },
-        {
-          "file": "icons/lightbulb.pdc",
-          "name": "LIGHTBULB_ICON",
-          "type": "raw"
-        },
-        {
-          "file": "icons/reminder.pdc",
-          "name": "REMINDER_ICON",
-          "type": "raw"
-        },
-        {
-          "file": "icons/skull.pdc",
-          "name": "SKULL_ICON",
+          "name": "ICON_CLOCK",
           "type": "raw"
         },
         {
           "file": "icons/timer.pdc",
-          "name": "TIMER_ICON",
+          "name": "ICON_TIMER",
           "type": "raw"
         },
         {
-          "file": "icons/action_bar_snooze.png",
-          "name": "ACTION_BAR_SNOOZE",
-          "type": "bitmap"
-        },
-        {
-          "file": "icons/action_bar_x.png",
-          "name": "ACTION_BAR_X",
-          "type": "bitmap"
-        },
-        {
-          "file": "text/legal.txt",
-          "name": "LEGAL_TEXT",
+          "file": "icons/reminder.pdc",
+          "name": "ICON_REMINDER",
           "type": "raw"
         },
         {
-          "file": "text/licenses/apache-2.0.txt",
-          "name": "LICENSE_APACHE_2_0",
-          "type": "raw"
-        },
-        {
-          "file": "text/licenses/pebble-ai-companion-mit.txt",
-          "name": "LICENSE_PEBBLE_AI_COMPANION_MIT",
-          "type": "raw"
-        },
-        {
-          "file": "text/licenses/clay-mit.txt",
-          "name": "LICENSE_CLAY_MIT",
-          "type": "raw"
-        },
-        {
-          "file": "text/licenses/pebble-events-mit.txt",
-          "name": "LICENSE_PEBBLE_EVENTS_MIT",
-          "type": "raw"
-        },
-        {
-          "file": "text/licenses/fonts-ofl-1.1.txt",
-          "name": "LICENSE_FONTS_OFL_1_1",
-          "type": "raw"
-        },
-        {
-          "file": "text/licenses/noto-cjk-ofl-1.1.txt",
-          "name": "LICENSE_NOTO_CJK_OFL_1_1",
-          "type": "raw"
-        },
-        {
-          "file": "text/about.txt",
-          "name": "ABOUT_TEXT",
-          "type": "raw"
-        },
-        {
-          "file": "text/gemini_consent.txt",
-          "name": "GEMINI_CONSENT_TEXT",
-          "type": "raw"
-        },
-        {
-          "file": "text/llm_warning.txt",
-          "name": "LLM_WARNING_TEXT",
-          "type": "raw"
-        },
-        {
-          "file": "text/location_consent.txt",
-          "name": "LOCATION_CONSENT_TEXT",
-          "type": "raw"
-        },
-        {
-          "file": "text/sample_prompts.txt",
-          "name": "SAMPLE_PROMPTS",
-          "type": "raw"
-        },
-        {
-          "file": "text/zh/sample_prompts.txt",
-          "name": "SAMPLE_PROMPTS_ZH",
-          "type": "raw"
-        },
-        {
-          "file": "text/zh/llm_warning.txt",
-          "name": "LLM_WARNING_TEXT_ZH",
-          "type": "raw"
-        },
-        {
-          "file": "text/zh/gemini_consent.txt",
-          "name": "GEMINI_CONSENT_TEXT_ZH",
-          "type": "raw"
-        },
-        {
-          "file": "text/zh/location_consent.txt",
-          "name": "LOCATION_CONSENT_TEXT_ZH",
-          "type": "raw"
-        },
-        {
-          "file": "text/zh/about.txt",
-          "name": "ABOUT_TEXT_ZH",
-          "type": "raw"
-        },
-        {
-          "file": "text/zh/legal.txt",
-          "name": "LEGAL_TEXT_ZH",
+          "file": "icons/cog.pdc",
+          "name": "ICON_COG",
           "type": "raw"
         },
         {
@@ -468,144 +220,6 @@
           "type": "raw"
         },
         {
-          "file": "images/sent.pdc",
-          "name": "SENT_IMAGE",
-          "type": "raw"
-        },
-        {
-          "file": "icons/menu_about.png",
-          "name": "MENU_ICON_ABOUT",
-          "type": "bitmap",
-          "targetPlatforms": [
-            "basalt",
-            "emery",
-            "gabbro"
-          ]
-        },
-        {
-          "file": "icons/menu_about_bw.png",
-          "name": "MENU_ICON_ABOUT",
-          "type": "bitmap",
-          "memoryFormat": "1Bit",
-          "targetPlatforms": [
-            "diorite"
-          ]
-        },
-        {
-          "file": "icons/menu_alarms.png",
-          "name": "MENU_ICON_ALARMS",
-          "type": "bitmap",
-          "targetPlatforms": [
-            "basalt",
-            "emery",
-            "gabbro"
-          ]
-        },
-        {
-          "file": "icons/menu_alarms_bw.png",
-          "name": "MENU_ICON_ALARMS",
-          "type": "bitmap",
-          "memoryFormat": "1Bit",
-          "targetPlatforms": [
-            "diorite"
-          ]
-        },
-        {
-          "file": "icons/menu_legal.png",
-          "name": "MENU_ICON_LEGAL",
-          "type": "bitmap",
-          "targetPlatforms": [
-            "basalt",
-            "emery",
-            "gabbro"
-          ]
-        },
-        {
-          "file": "icons/menu_legal_bw.png",
-          "name": "MENU_ICON_LEGAL",
-          "type": "bitmap",
-          "memoryFormat": "1Bit",
-          "targetPlatforms": [
-            "diorite"
-          ]
-        },
-        {
-          "file": "icons/menu_quota.png",
-          "name": "MENU_ICON_QUOTA",
-          "type": "bitmap",
-          "targetPlatforms": [
-            "basalt",
-            "emery",
-            "gabbro"
-          ]
-        },
-        {
-          "file": "icons/menu_quota_bw.png",
-          "name": "MENU_ICON_QUOTA",
-          "type": "bitmap",
-          "memoryFormat": "1Bit",
-          "targetPlatforms": [
-            "diorite"
-          ]
-        },
-        {
-          "file": "icons/menu_reminders.png",
-          "name": "MENU_ICON_REMINDERS",
-          "type": "bitmap",
-          "targetPlatforms": [
-            "basalt",
-            "emery",
-            "gabbro"
-          ]
-        },
-        {
-          "file": "icons/menu_reminders_bw.png",
-          "name": "MENU_ICON_REMINDERS",
-          "type": "bitmap",
-          "memoryFormat": "1Bit",
-          "targetPlatforms": [
-            "diorite"
-          ]
-        },
-        {
-          "file": "icons/menu_brief.png",
-          "name": "MENU_ICON_BRIEF",
-          "type": "bitmap",
-          "targetPlatforms": [
-            "basalt",
-            "emery",
-            "gabbro"
-          ]
-        },
-        {
-          "file": "icons/menu_brief_bw.png",
-          "name": "MENU_ICON_BRIEF",
-          "type": "bitmap",
-          "memoryFormat": "1Bit",
-          "targetPlatforms": [
-            "diorite"
-          ]
-        },
-        {
-          "file": "icons/menu_timers.png",
-          "name": "MENU_ICON_TIMERS",
-          "type": "bitmap",
-          "targetPlatforms": [
-            "basalt",
-            "emery",
-            "gabbro"
-          ]
-        },
-        {
-          "file": "icons/menu_timers_bw.png",
-          "name": "MENU_ICON_TIMERS",
-          "type": "bitmap",
-          "memoryFormat": "1Bit",
-          "targetPlatforms": [
-            "diorite"
-          ]
-        },
-        {
           "file": "vibes/haptic_feedback.vibe",
           "name": "VIBE_HAPTIC_FEEDBACK",
           "type": "raw"
@@ -634,49 +248,6 @@
           "file": "vibes/standard_long_high.vibe",
           "name": "VIBE_STANDARD",
           "type": "raw"
-        },
-        {
-          "file": "images/mica_mark_about.png",
-          "name": "MICA_MARK_ABOUT",
-          "type": "bitmap"
-        },
-        {
-          "file": "images/skull.pdc",
-          "name": "IMAGE_SKULL",
-          "type": "raw"
-        },
-        {
-          "file": "text/changelog/1.4.txt",
-          "name": "CHANGELOG_1_4",
-          "type": "raw"
-        },
-        {
-          "file": "text/changelog/1.5.txt",
-          "name": "CHANGELOG_1_5",
-          "type": "raw"
-        },
-        {
-          "file": "fonts/MICA_ZH_18.pbf",
-          "name": "FONT_MICA_ZH_18",
-          "type": "raw"
-        },
-        {
-          "file": "fonts/GOTHIC_36.pbf",
-          "name": "FONT_GOTHIC_36",
-          "type": "raw",
-          "targetPlatforms": [
-            "emery",
-            "gabbro"
-          ]
-        },
-        {
-          "file": "fonts/GOTHIC_36_BOLD.pbf",
-          "name": "FONT_GOTHIC_36_BOLD",
-          "type": "raw",
-          "targetPlatforms": [
-            "emery",
-            "gabbro"
-          ]
         }
       ]
     }
