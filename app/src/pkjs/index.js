@@ -5,6 +5,7 @@ var clayConfig = require('./config.json');
 var customConfig = require('./custom_config');
 var protocol = require('./core/protocol');
 var store = require('./core/store');
+var presets = require('./core/presets');
 var config = require('./core/config');
 var diagnostics = require('./core/diagnostics');
 var transport = require('./core/transport');
@@ -89,7 +90,11 @@ function handleInbox(data) {
 function onShowConfiguration() {
     clay.meta.userData = {
         diagnosticsReport: diagnostics.formatReport(4500),
-        forensic: forensic.getClayPayload()
+        forensic: forensic.getClayPayload(),
+        presets: {
+            openai: presets.OPENAI_SERVICES,
+            stt: presets.STT_SERVICES
+        }
     };
     Pebble.openURL(clay.generateUrl());
     setTimeout(function() {

@@ -8,18 +8,144 @@
     "items": [
       {
         "type": "heading",
-        "defaultValue": "语音识别（STT）"
+        "id": "H_AI",
+        "defaultValue": "1. AI 大脑"
       },
       {
         "type": "select",
         "messageKey": "ui_lang",
         "id": "ui_lang",
-        "label": "手表与设置页语言",
+        "label": "语言 / Language",
         "defaultValue": "1",
         "options": [
           { "label": "简体中文", "value": "1" },
           { "label": "English", "value": "0" }
         ]
+      },
+      {
+        "type": "select",
+        "messageKey": "llm_provider",
+        "id": "llm_provider",
+        "label": "AI 服务商",
+        "defaultValue": "gemini",
+        "options": [
+          { "label": "Google Gemini", "value": "gemini" },
+          { "label": "OpenAI 兼容（DeepSeek / Kimi / Qwen / Ollama…）", "value": "openai" },
+          { "label": "Anthropic Claude", "value": "claude" }
+        ]
+      },
+      {
+        "type": "select",
+        "messageKey": "llm_openai_service",
+        "id": "llm_openai_service",
+        "label": "OpenAI 兼容预设",
+        "defaultValue": "deepseek",
+        "options": [
+          { "label": "DeepSeek（推荐）", "value": "deepseek" },
+          { "label": "OpenAI", "value": "openai" },
+          { "label": "Kimi / Moonshot 开放平台", "value": "kimi" },
+          { "label": "Kimi 编程版（kimi.com）", "value": "kimicoding" },
+          { "label": "通义千问 Qwen", "value": "qwen" },
+          { "label": "OpenRouter", "value": "openrouter" },
+          { "label": "Ollama（本机）", "value": "ollama" },
+          { "label": "LM Studio（本机）", "value": "lmstudio" },
+          { "label": "自定义端点", "value": "custom" }
+        ]
+      },
+      {
+        "type": "input",
+        "messageKey": "llm_gemini_key",
+        "id": "llm_gemini_key",
+        "label": "Gemini API 密钥",
+        "defaultValue": ""
+      },
+      {
+        "type": "input",
+        "messageKey": "llm_gemini_model",
+        "id": "llm_gemini_model",
+        "label": "Gemini 模型",
+        "defaultValue": "gemini-3.1-flash-lite"
+      },
+      {
+        "type": "input",
+        "messageKey": "llm_openai_key",
+        "id": "llm_openai_key",
+        "label": "API 密钥（OpenAI 兼容）",
+        "defaultValue": ""
+      },
+      {
+        "type": "input",
+        "messageKey": "llm_openai_base_url",
+        "id": "llm_openai_base_url",
+        "label": "API 地址（自定义/本机必填）",
+        "defaultValue": ""
+      },
+      {
+        "type": "input",
+        "messageKey": "llm_openai_model",
+        "id": "llm_openai_model",
+        "label": "模型名称",
+        "defaultValue": "deepseek-chat"
+      },
+      {
+        "type": "input",
+        "messageKey": "llm_claude_key",
+        "id": "llm_claude_key",
+        "label": "Claude API 密钥",
+        "defaultValue": ""
+      },
+      {
+        "type": "input",
+        "messageKey": "llm_claude_model",
+        "id": "llm_claude_model",
+        "label": "Claude 模型",
+        "defaultValue": "claude-sonnet-4-5"
+      },
+      {
+        "type": "select",
+        "messageKey": "reply_lang",
+        "id": "reply_lang",
+        "label": "AI 回复语言",
+        "defaultValue": "zh_CN",
+        "options": [
+          { "label": "自动跟随界面", "value": "" },
+          { "label": "简体中文", "value": "zh_CN" },
+          { "label": "繁體中文", "value": "zh_TW" },
+          { "label": "English", "value": "en_US" },
+          { "label": "日本語", "value": "ja_JP" },
+          { "label": "한국어", "value": "ko_KR" },
+          { "label": "Deutsch", "value": "de_DE" },
+          { "label": "Français", "value": "fr_FR" },
+          { "label": "Español", "value": "es_ES" }
+        ]
+      },
+      {
+        "type": "select",
+        "messageKey": "unit_pref",
+        "id": "unit_pref",
+        "label": "单位偏好",
+        "defaultValue": "",
+        "options": [
+          { "label": "自动（公制）", "value": "" },
+          { "label": "公制 (°C, km/h)", "value": "metric" },
+          { "label": "英制 (°F, mph)", "value": "imperial" },
+          { "label": "英国 (°C, mph)", "value": "uk" }
+        ]
+      }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      {
+        "type": "heading",
+        "id": "H_STT",
+        "defaultValue": "2. 语音识别（STT）"
+      },
+      {
+        "type": "text",
+        "id": "STT_STATUS_BANNER",
+        "defaultValue": "状态检测中…"
       },
       {
         "type": "select",
@@ -29,10 +155,10 @@
         "defaultValue": "custom",
         "options": [
           { "label": "硅基流动 SiliconFlow", "value": "siliconflow" },
-          { "label": "Groq", "value": "groq" },
+          { "label": "Groq（推荐，低延迟）", "value": "groq" },
           { "label": "OpenAI", "value": "openai" },
-          { "label": "Google Gemini", "value": "gemini" },
-          { "label": "自定义", "value": "custom" }
+          { "label": "Google Gemini（可复用上方密钥）", "value": "gemini" },
+          { "label": "自定义 Whisper 端点", "value": "custom" }
         ]
       },
       {
@@ -46,14 +172,14 @@
         "type": "input",
         "messageKey": "stt_base_url",
         "id": "stt_base_url",
-        "label": "STT 接口地址（留空用预设）",
+        "label": "STT 接口地址（留空使用预设）",
         "defaultValue": ""
       },
       {
         "type": "input",
         "messageKey": "stt_model",
         "id": "stt_model",
-        "label": "STT 模型（留空用预设）",
+        "label": "STT 模型（留空使用预设）",
         "defaultValue": ""
       },
       {
@@ -73,7 +199,7 @@
         "type": "input",
         "messageKey": "stt_prompt",
         "id": "stt_prompt",
-        "label": "自定义热词（默认留空，减少幻觉）",
+        "label": "自定义热词（默认留空）",
         "defaultValue": ""
       },
       {
@@ -90,7 +216,8 @@
     "items": [
       {
         "type": "heading",
-        "defaultValue": "手表背光与交互"
+        "id": "H_WATCH",
+        "defaultValue": "3. 手表体验"
       },
       {
         "type": "select",
@@ -122,6 +249,19 @@
       },
       {
         "type": "select",
+        "messageKey": "theme_color",
+        "id": "theme_color",
+        "label": "主题点缀色",
+        "defaultValue": "1",
+        "options": [
+          { "label": "薰衣草紫", "value": "1" },
+          { "label": "天蓝", "value": "2" },
+          { "label": "薄荷绿", "value": "3" },
+          { "label": "蜜瓜粉", "value": "4" }
+        ]
+      },
+      {
+        "type": "select",
         "messageKey": "idle_exit_sec",
         "id": "idle_exit_sec",
         "label": "待机自动返回表盘",
@@ -135,11 +275,58 @@
         ]
       },
       {
+        "type": "select",
+        "messageKey": "quick_launch",
+        "id": "quick_launch",
+        "label": "快捷启动行为",
+        "defaultValue": "1",
+        "options": [
+          { "label": "开始对话并超时退出", "value": "1" },
+          { "label": "开始对话并保持开启", "value": "2" },
+          { "label": "打开主页", "value": "3" }
+        ]
+      },
+      {
+        "type": "select",
+        "messageKey": "alarm_vibe",
+        "id": "alarm_vibe",
+        "label": "闹钟震动",
+        "defaultValue": "5",
+        "options": [
+          { "label": "Reveille", "value": "1" },
+          { "label": "Mario", "value": "2" },
+          { "label": "Nudge Nudge", "value": "3" },
+          { "label": "Jackhammer", "value": "4" },
+          { "label": "标准", "value": "5" }
+        ]
+      },
+      {
+        "type": "select",
+        "messageKey": "timer_vibe",
+        "id": "timer_vibe",
+        "label": "计时器震动",
+        "defaultValue": "5",
+        "options": [
+          { "label": "Reveille", "value": "1" },
+          { "label": "Mario", "value": "2" },
+          { "label": "Nudge Nudge", "value": "3" },
+          { "label": "Jackhammer", "value": "4" },
+          { "label": "标准", "value": "5" }
+        ]
+      },
+      {
         "type": "toggle",
         "messageKey": "quiet_listen",
         "id": "quiet_listen",
         "label": "听写时自动勿扰",
         "defaultValue": true
+      },
+      {
+        "type": "toggle",
+        "messageKey": "confirm_transcripts",
+        "id": "confirm_transcripts",
+        "label": "系统听写回复前确认",
+        "defaultValue": false
       }
     ]
   },
@@ -148,20 +335,41 @@
     "items": [
       {
         "type": "heading",
-        "defaultValue": "录音取证与诊断"
+        "id": "H_TOOLS",
+        "defaultValue": "4. 记忆、取证与诊断"
+      },
+      {
+        "type": "toggle",
+        "id": "show_tools",
+        "label": "展开高级与取证选项",
+        "defaultValue": false
+      },
+      {
+        "type": "input",
+        "messageKey": "user_memory",
+        "id": "user_memory",
+        "label": "助手记忆（分号分隔）",
+        "defaultValue": ""
+      },
+      {
+        "type": "toggle",
+        "messageKey": "location_enabled",
+        "id": "location_enabled",
+        "label": "允许位置访问（本地天气）",
+        "defaultValue": true
       },
       {
         "type": "toggle",
         "messageKey": "forensic_enabled",
         "id": "forensic_enabled",
-        "label": "录音取证模式（内存保留最近 3 条 WAV）",
+        "label": "录音取证模式（保留最近 3 条 WAV）",
         "defaultValue": false
       },
       {
         "type": "input",
         "messageKey": "forensic_upload_url",
         "id": "forensic_upload_url",
-        "label": "可选局域网取证接收地址",
+        "label": "局域网取证上报地址（可选）",
         "defaultValue": ""
       },
       {
@@ -169,6 +377,13 @@
         "messageKey": "diag_enabled",
         "id": "diag_enabled",
         "label": "诊断日志",
+        "defaultValue": false
+      },
+      {
+        "type": "toggle",
+        "messageKey": "clear_diag",
+        "id": "clear_diag",
+        "label": "保存时清空诊断日志",
         "defaultValue": false
       },
       {
