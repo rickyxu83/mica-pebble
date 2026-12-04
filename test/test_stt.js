@@ -596,36 +596,31 @@ xhrBehavior = { status: 200, responseText: '{"text":"端点测试"}', lastReques
     assert.strictEqual(bodyBuf.readUInt32LE(riffIdx + 24), 8000, 'expected 8000 Hz WAV');
     assert.strictEqual(bodyBuf.readUInt32LE(riffIdx + 40), 2560, 'expected deduplicated 2560 PCM bytes');
 
-    // Verify preset initial step_idx=32 (step 157, pred=0) eliminates onset slope
-    // overload on the very first 20 ms (160 samples) of a loud syllable vs idx=0.
-    function encodeOnset(initIdx, amp) {
-        pred = 0;
-        idx = initIdx;
-        const p = makeAdpcmPacket(0, 160, amp);
-        assert.strictEqual(p.pkt[2], 0, 'pred_lo=0');
-        assert.strictEqual(p.pkt[3], 0, 'pred_hi=0');
-        assert.strictEqual(p.pkt[4], initIdx, 'step_idx_before matches initIdx');
-        const dec = stt.decodeImaAdpcmBlock(p.pkt);
-        const dv = new DataView(dec.pcm.buffer);
-        let sPow = 0, ePow = 0;
-        for (let i = 0; i < 160; i++) {
-            const d = dv.getInt16(i * 2, true);
-            const o = p.orig[i];
-            sPow += o * o;
-            ePow += (o - d) * (o - d);
-        }
-        return 10 * Math.log10(sPow / Math.max(1, ePow));
+    // Verify packet header synchronization for both default start state
+    // (pred=0, step_idx=0, matching mic_adpcm.c v0.3.16) and mid-stream
+    // non-zero predictor/step_idx continuity across packets.
+    pred = 0;
+    idx = 0;
+    const pStart = makeAdpcmPacket(0, 640, 2000);
+    assert.strictEqual(pStart.pkt[2], 0, 'pred_lo=0');
+    assert.strictEqual(pStart.pkt[3], 0, 'pred_hi=0');
+    assert.strictEqual(pStart.pkt[4], 0, 'step_idx_before=0');
+    const pCont = makeAdpcmPacket(1, 640, 2000);
+    assert.ok(pCont.pkt[4] > 0, 'subsequent packet carries evolved step_idx_before');
+    const decStart = stt.decodeImaAdpcmBlock(pStart.pkt);
+    const decCont = stt.decodeImaAdpcmBlock(pCont.pkt);
+    let contSig = 0, contErr = 0;
+    const contView = new DataView(decCont.pcm.buffer);
+    for (let i = 0; i < 640; i++) {
+        const d = contView.getInt16(i * 2, true);
+        const o = pCont.orig[i];
+        contSig += o * o;
+        contErr += (o - d) * (o - d);
     }
-    const coldSpeechSnr = encodeOnset(0, 2000);
-    const warmSpeechSnr = encodeOnset(32, 2000);
-    assert.ok(warmSpeechSnr > coldSpeechSnr + 10,
-        'expected step_idx=32 normal onset SNR (' + warmSpeechSnr.toFixed(1) + ' dB) >> cold idx=0 (' + coldSpeechSnr.toFixed(1) + ' dB)');
-    assert.ok(warmSpeechSnr > 25,
-        'expected step_idx=32 normal onset SNR > 25 dB, got ' + warmSpeechSnr.toFixed(1));
-    const coldLoudSnr = encodeOnset(0, 8000);
-    const warmLoudSnr = encodeOnset(32, 8000);
-    assert.ok(warmLoudSnr > coldLoudSnr + 5,
-        'expected step_idx=32 loud onset SNR (' + warmLoudSnr.toFixed(1) + ' dB) >> cold idx=0 (' + coldLoudSnr.toFixed(1) + ' dB)');
+    const contSnr = 10 * Math.log10(contSig / Math.max(1, contErr));
+    assert.ok(contSnr > 28, 'expected continuous multi-packet SNR > 28 dB, got ' + contSnr.toFixed(1));
+    assert.strictEqual(decStart.pcm.length, 1280);
+    assert.strictEqual(decCont.pcm.length, 1280);
 }
 
 // ---- Async tail: retry behaviour ----
