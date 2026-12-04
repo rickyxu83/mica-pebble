@@ -18,7 +18,9 @@
 #include "settings.h"
 #include <pebble.h>
 #include <pebble-events/pebble-events.h>
+#include <string.h>
 
+#include "../util/logging.h"
 #include "../util/persist_keys.h"
 
 static EventHandle s_event_handle;
@@ -159,6 +161,23 @@ const char* settings_get_assistant_runtime() {
   return "companionless";
 }
 
+static bool prv_tuple_as_bool(const Tuple *tuple) {
+  if (!tuple) {
+    return false;
+  }
+  if (tuple->type == TUPLE_CSTRING) {
+    const char *s = tuple->value->cstring;
+    return s[0] != '\0' && strcmp(s, "0") != 0;
+  }
+  if (tuple->length == 1) {
+    return tuple->value->uint8 != 0;
+  }
+  if (tuple->length == 2) {
+    return tuple->value->uint16 != 0;
+  }
+  return tuple->value->uint32 != 0;
+}
+
 static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
   for (Tuple *tuple = dict_read_first(iter); tuple; tuple = dict_read_next(iter)) {
     if (tuple->key == MESSAGE_KEY_QUICK_LAUNCH_BEHAVIOUR && tuple->type == TUPLE_CSTRING) {
@@ -185,7 +204,9 @@ static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
     } else if (tuple->key == MESSAGE_KEY_QUIET_LISTEN) {
       persist_write_bool(PERSIST_KEY_QUIET_LISTEN, tuple->value->int8);
     } else if (tuple->key == MESSAGE_KEY_STT_ENABLED) {
-      persist_write_bool(PERSIST_KEY_STT_ENABLED, tuple->value->int8);
+      bool enabled = prv_tuple_as_bool(tuple);
+      persist_write_bool(PERSIST_KEY_STT_ENABLED, enabled);
+      BOBBY_LOG(APP_LOG_LEVEL_INFO, "Settings updated: STT_ENABLED=%d", (int)enabled);
     } else if (tuple->key == MESSAGE_KEY_UI_LANGUAGE && tuple->type == TUPLE_CSTRING) {
       // Applied on the next app launch so custom fonts reload consistently.
       persist_write_int(PERSIST_KEY_UI_LANGUAGE, atoi(tuple->value->cstring));

@@ -1460,7 +1460,7 @@ static void prv_select_clicked(ClickRecognizerRef recognizer, void *context) {
     prv_finish_mic_stream(sw);
     return;
   }
-  if (sw->mic_waiting_stt) {
+  if (sw->mic_waiting_stt || sw->quiet_pending) {
     return;
   }
   ConversationWidgetClarification *clarification = prv_active_clarification(sw);
@@ -2031,7 +2031,8 @@ static GColor prv_mic_surface_color(uint8_t shade) {
 
 static void prv_stage_bg_update_proc(Layer *layer, GContext *ctx) {
   SessionWindow *sw = prv_session_window_for_inbox();
-  bool voice_active = sw && (sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending);
+  bool voice_active = sw && (sw->mic_streaming || sw->mic_waiting_stt ||
+      (sw->quiet_pending && settings_get_stt_enabled() && !sw->stt_fallback_once));
   if (!voice_active) {
     return;
   }
@@ -2262,12 +2263,12 @@ static void prv_update_voice_stage(SessionWindow *sw) {
     return;
   }
   bool has_segments = (sw->segment_count > sw->segments_deleted);
-  bool voice_active = sw->mic_streaming || sw->mic_waiting_stt || sw->quiet_pending;
-  // Keep the full-screen Analog VU Meter unified across preparing -> recording
-  // -> transcribing on EVERY turn (Turn 1, Turn 2, ...), switching to the text
-  // conversation screen only when recognized text arrives (or on cancel).
+  // Third-party STT overlays only activate when raw mic STT is active or being
+  // prepared with STT configured. When STT is unconfigured (or during fallback),
+  // system DictationSession starts directly with zero third-party UI overlays.
   bool full_vu_stage = sw->mic_streaming || sw->mic_waiting_stt ||
       (sw->quiet_pending && settings_get_stt_enabled() && !sw->stt_fallback_once);
+  bool voice_active = full_vu_stage;
   prv_layout_voice_overlays(sw);
 
   if (sw->stage_bg_layer) {
@@ -2840,6 +2841,8 @@ static void prv_start_dictation_now(SessionWindow *sw) {
   }
 #endif
   sw->stt_fallback_once = false;
+  BOBBY_LOG(APP_LOG_LEVEL_INFO, "Starting system DictationSession directly (stt_enabled=%d).",
+      (int)settings_get_stt_enabled());
   prv_start_system_dictation_now(sw);
 }
 

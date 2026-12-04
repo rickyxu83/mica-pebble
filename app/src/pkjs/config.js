@@ -232,7 +232,8 @@ exports.resolveSttRuntime = function() {
 }
 
 exports.isSttConfigured = function() {
-    return !!exports.resolveSttRuntime().baseUrl;
+    var runtime = exports.resolveSttRuntime();
+    return !!(runtime.baseUrl && runtime.apiKey);
 }
 
 exports.getTtsBaseUrl = function() {

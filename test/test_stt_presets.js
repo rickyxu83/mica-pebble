@@ -85,6 +85,31 @@ ok('custom empty runtime', config.resolveSttRuntime().baseUrl === '' &&
     config.resolveSttRuntime().model === 'whisper-1');
 ok('custom unconfigured', config.isSttConfigured() === false);
 
+// Preset providers without an API key must NOT count as configured (direct
+// fallback to system dictation instead of jumping into 3rd-party STT first).
+setSettings({STT_PROVIDER: 'siliconflow', STT_API_KEY: '', STT_BASE_URL: ''});
+ok('siliconflow without key -> unconfigured', config.isSttConfigured() === false);
+setSettings({STT_PROVIDER: 'groq', STT_API_KEY: '', STT_BASE_URL: ''});
+ok('groq without key -> unconfigured', config.isSttConfigured() === false);
+setSettings({STT_PROVIDER: 'openai', STT_API_KEY: '', STT_BASE_URL: ''});
+ok('openai without key -> unconfigured', config.isSttConfigured() === false);
+setSettings({STT_PROVIDER: 'gemini', STT_API_KEY: '', GEMINI_API_KEY: '', STT_BASE_URL: ''});
+ok('gemini without any key -> unconfigured', config.isSttConfigured() === false);
+setSettings({STT_PROVIDER: 'custom', STT_BASE_URL: 'https://api.siliconflow.cn/v1', STT_API_KEY: ''});
+ok('custom with preset url but empty key -> unconfigured', config.isSttConfigured() === false);
+setSettings({STT_PROVIDER: 'custom', STT_BASE_URL: '', STT_API_KEY: 'sk-orphan-key'});
+ok('custom with key but empty url -> unconfigured', config.isSttConfigured() === false);
+
+// Configured providers (preset + key, or custom URL + key) -> configured.
+setSettings({STT_PROVIDER: 'siliconflow', STT_API_KEY: 'sf-key', STT_BASE_URL: ''});
+ok('siliconflow with key -> configured', config.isSttConfigured() === true);
+setSettings({STT_PROVIDER: 'groq', STT_API_KEY: 'gsk-key', STT_BASE_URL: ''});
+ok('groq with key -> configured', config.isSttConfigured() === true);
+setSettings({STT_PROVIDER: 'openai', STT_API_KEY: 'sk-key', STT_BASE_URL: ''});
+ok('openai with key -> configured', config.isSttConfigured() === true);
+setSettings({STT_PROVIDER: 'custom', STT_BASE_URL: 'https://my-stt.example/v1', STT_API_KEY: 'sk-custom'});
+ok('custom with url and key -> configured', config.isSttConfigured() === true);
+
 // Provider getter: default and unknown values fall back to custom.
 setSettings({});
 ok('provider defaults to custom', config.getSttProvider() === 'custom');
@@ -177,9 +202,19 @@ items.STT_PROVIDER.set('siliconflow');
 items.STT_PROVIDER.changeHandler();
 ok('page: custom url preserved', items.STT_BASE_URL.get() === 'https://my-server.local/v1');
 
-// Back to Custom: generic help, fields stay editable as-is.
+// Back to Custom: generic help, user custom URL preserved.
 items.STT_PROVIDER.set('custom');
 items.STT_PROVIDER.changeHandler();
 ok('page: custom help text', items.STT_KEY_HELP.get().indexOf('Whisper') >= 0);
+ok('page: user custom url survives return to custom', items.STT_BASE_URL.get() === 'https://my-server.local/v1');
+
+// Switching preset -> custom clears a preset URL so it does not linger hidden.
+items.STT_BASE_URL.set('');
+items.STT_PROVIDER.set('siliconflow');
+items.STT_PROVIDER.changeHandler();
+ok('page: preset populates base url', items.STT_BASE_URL.get() === 'https://api.siliconflow.cn/v1');
+items.STT_PROVIDER.set('custom');
+items.STT_PROVIDER.changeHandler();
+ok('page: returning to custom clears preset url', items.STT_BASE_URL.get() === '');
 
 console.log('test_stt_presets: all ' + passed + ' checks passed');

@@ -358,6 +358,11 @@ module.exports = function(minified) {
                 if (sttKnownModels.indexOf(currentModel) >= 0) {
                     sttModel.set(template.model);
                 }
+            } else if (!template && sttBaseUrl) {
+                var customBase = String(sttBaseUrl.get() || '');
+                if (sttKnownBaseUrls.indexOf(customBase) >= 0) {
+                    sttBaseUrl.set('');
+                }
             }
             if (sttKeyHelp) {
                 sttKeyHelp.set(sttKeyHelpTexts[sttProvider.get()] || sttKeyHelpTexts.custom);

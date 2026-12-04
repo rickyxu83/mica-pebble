@@ -23,7 +23,7 @@ function handleAppMessage(e) {
         return;
     }
     if ('QUIET_START' in data) {
-        messageQueue.enqueue({QUIET_READY: 1});
+        messageQueue.enqueue({QUIET_READY: 1, STT_ENABLED: config.isSttConfigured() ? 1 : 0});
         return;
     }
     if ('QUIET_STOP' in data) {

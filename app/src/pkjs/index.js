@@ -234,15 +234,15 @@ function handleAppMessageInner(e) {
     }
     if ('QUIET_START' in data) {
         // The watch wants to dictate: engage Quiet Time (with notifications
-        // hidden) first, then let it start. When the setting is off, or the
-        // plugin API is unavailable, quiet.start() resolves immediately, so
-        // the watch is never kept waiting; it also has its own timeout.
+        // hidden) first, then let it start. Also refresh STT_ENABLED in the
+        // same reply so the watch always routes with current STT config state.
+        var sttEnabled = config.isSttConfigured() ? 1 : 0;
         if (config.getSetting('QUIET_LISTEN', true)) {
             quiet.start(function() {
-                messageQueue.enqueue({QUIET_READY: 1});
+                messageQueue.enqueue({QUIET_READY: 1, STT_ENABLED: sttEnabled});
             });
         } else {
-            messageQueue.enqueue({QUIET_READY: 1});
+            messageQueue.enqueue({QUIET_READY: 1, STT_ENABLED: sttEnabled});
         }
         return;
     }
