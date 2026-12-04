@@ -300,6 +300,12 @@ function matchCancel(t, now) {
     if (!/取消|删掉|删除|关掉|不要了/.test(t)) {
         return null;
     }
+    if (countClockMentions(t) > 1) {
+        // Multi-time cancel phrases must never collapse into a single corrupted
+        // clock parse; splitClauses handles multi-clause sentences and any
+        // remaining multi-time ask falls through to the AI.
+        return null;
+    }
     // Targets: 'timer' / 'alarm' (one, or the one at a named time),
     // 'timers' / 'alarms' (every one of that kind), 'all' (everything).
     var all = /所有|全部|都取消|都删/.test(t);
@@ -317,8 +323,15 @@ function matchCancel(t, now) {
     }
     if (hasAlarm) {
         var clock = parseClock(t, now);
+        var at = null;
+        if (clock) {
+            at = dateAt(now, clock.dayOffset || 0, clock.hour, clock.minute);
+            if (clock.dayOffset === null && at.getTime() <= now.getTime()) {
+                at = dateAt(now, 1, clock.hour, clock.minute);
+            }
+        }
         return {kind: 'cancel', target: all ? 'alarms' : 'alarm',
-            at: clock ? dateAt(now, clock.dayOffset || 0, clock.hour, clock.minute) : null, name: null};
+            at: at, dayExplicit: !!(clock && clock.dayOffset !== null), name: null};
     }
     if (all) {
         return {kind: 'cancel', target: 'all', name: null};
@@ -522,12 +535,33 @@ function matchCoach(t) {
     return null;
 }
 
-function match(text, nowMs) {
-    var t = normalize(text);
+function splitClauses(rawText) {
+    var s = String(rawText || '').trim();
+    if (!s) {
+        return [];
+    }
+    // Split on clause punctuation (keep '、' intact for enumerations) and
+    // explicit multi-action conjunctions, plus comma-less back-to-back action
+    // boundaries (e.g. "取消明早十点闹钟设置今天晚上十点闹钟").
+    var marked = s
+        .replace(/[，。！？；,;!\?\n]+/g, '\n')
+        .replace(/(?:然后再|然后|接着|并且|顺便|顺带|再帮我|再给我|并帮我|并给我|以及再|同时)/g, '\n')
+        .replace(/(闹钟|计时器|倒计时|定时器|番茄钟|提醒|响铃|手机|音乐|播放)(?=(?:再|并|帮我|给我|请)*(?:取消|删掉|删除|关掉|设置|设定|定个|定一个|设个|设一个|新建|添加|查看|看看|列出|停止|播放|暂停))/g, '$1\n');
+    var rawParts = marked.split('\n');
+    var clauses = [];
+    for (var i = 0; i < rawParts.length; i++) {
+        var part = rawParts[i].replace(/^[\s并再和与]+/, '').trim();
+        if (part) {
+            clauses.push(part);
+        }
+    }
+    return clauses;
+}
+
+function matchSingle(t, now) {
     if (!t) {
         return null;
     }
-    var now = nowMs ? new Date(nowMs) : new Date();
     return matchPlugin(t) ||
         matchCancel(t, now) ||
         matchList(t) ||
@@ -541,7 +575,32 @@ function match(text, nowMs) {
         null;
 }
 
+function match(text, nowMs) {
+    var now = nowMs ? new Date(nowMs) : new Date();
+    var clauses = splitClauses(text);
+    if (clauses.length >= 2) {
+        var matched = [];
+        for (var i = 0; i < clauses.length; i++) {
+            var sub = matchSingle(normalize(clauses[i]), now);
+            // If any clause cannot be handled locally (or requires the AI coach
+            // session), let the whole compound prompt flow to the AI so nothing
+            // is silently dropped.
+            if (!sub || sub.kind === 'coach') {
+                return null;
+            }
+            matched.push(sub);
+        }
+        return {kind: 'compound', intents: matched};
+    }
+    var t = normalize(text);
+    if (!t) {
+        return null;
+    }
+    return matchSingle(t, now);
+}
+
 exports.match = match;
+exports.splitClauses = splitClauses;
 exports.normalize = normalize;
 exports.parseNumber = parseNumber;
 exports.parseDurationSeconds = function(text) { return parseDurationSeconds(normalize(text)); };

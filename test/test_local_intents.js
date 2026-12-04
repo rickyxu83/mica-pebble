@@ -50,6 +50,7 @@ const sentMessages = [];
 let invokeCalls = [];
 let healthResponder = null;
 let alarmListResponder = null;
+let alarmSetResponder = null;
 
 function dispatch(payload) {
     listeners.slice().forEach(function(fn) { fn({payload: payload}); });
@@ -66,7 +67,8 @@ global.Pebble = {
         sentMessages.push(msg);
         if (ok) ok();
         if ('SET_ALARM_TIME' in msg || 'CANCEL_ALARM_TIME' in msg) {
-            setTimeout(() => dispatch({SET_ALARM_RESULT: 0}), 0);
+            const code = alarmSetResponder ? alarmSetResponder(msg) : 0;
+            setTimeout(() => dispatch({SET_ALARM_RESULT: code}), 0);
         } else if ('GET_ALARM_OR_TIMER' in msg) {
             setTimeout(() => dispatch(alarmListResponder(msg.GET_ALARM_OR_TIMER)), 0);
         } else if ('HEALTH_REQUEST' in msg && healthResponder) {
@@ -397,6 +399,80 @@ function tick(ms) {
     // A plain question is NOT handled locally.
     resetCapture();
     assert.strictEqual(localActions.tryHandle({PROMPT: '帮我写一首诗'}), false);
+
+    // --- Compound intent & cancel matching regression tests (v0.3.18) ---
+    const EVENING = new Date(2026, 11, 4, 21, 50, 0, 0).getTime(); // Fri 2026-12-04 21:50
+    // 1. Compound parse with comma: cancel tomorrow 10:00 + set tonight 22:00
+    //    (Previously merged string leaked "晚上" into clause 1 -> tomorrow 22:00 and dropped clause 2!)
+    let cm = intents.match('取消明早十点闹钟，设置今天晚上十点闹钟', EVENING);
+    ok('compound comma parsed', cm && cm.kind === 'compound' && cm.intents.length === 2);
+    ok('compound clause1 tomorrow 10:00 (not 22:00)',
+        cm.intents[0].kind === 'cancel' && cm.intents[0].target === 'alarm' &&
+        cm.intents[0].at.getDate() === 5 && cm.intents[0].at.getHours() === 10 && cm.intents[0].at.getMinutes() === 0 &&
+        cm.intents[0].dayExplicit === true);
+    ok('compound clause2 tonight 22:00',
+        cm.intents[1].kind === 'alarm' && cm.intents[1].at.getDate() === 4 &&
+        cm.intents[1].at.getHours() === 22 && cm.intents[1].at.getMinutes() === 0);
+
+    // 2. Comma-less & conjunction compound variants
+    let cmNoComma = intents.match('取消明早十点闹钟设置今天晚上十点闹钟', EVENING);
+    ok('compound comma-less parsed', cmNoComma && cmNoComma.kind === 'compound' && cmNoComma.intents.length === 2 &&
+        cmNoComma.intents[0].at.getHours() === 10 && cmNoComma.intents[1].at.getHours() === 22);
+    let cmConj = intents.match('取消明早十点闹钟然后设个今晚十点闹钟', EVENING);
+    ok('compound conjunction parsed', cmConj && cmConj.kind === 'compound' && cmConj.intents.length === 2 &&
+        cmConj.intents[0].at.getHours() === 10 && cmConj.intents[1].at.getHours() === 22);
+
+    // 3. Mixed local + AI compound flows to AI (nothing dropped)
+    ok('mixed compound goes to AI', intents.match('设明天8点闹钟，顺便给我讲个笑话', EVENING) === null);
+
+    // 4. Dayless past-time cancel rolls forward to tomorrow (e.g. "取消十点闹钟" at 21:50 -> tomorrow 10:00)
+    let cDayless = intents.match('取消十点闹钟', EVENING);
+    ok('dayless past cancel rolls to tomorrow 10:00',
+        cDayless && cDayless.kind === 'cancel' && cDayless.at.getDate() === 5 &&
+        cDayless.at.getHours() === 10 && cDayless.dayExplicit === false);
+
+    // 5. Compound execution: step 1 cancel fails (-4, no alarms), step 2 set alarm MUST STILL RUN and report both!
+    resetCapture();
+    alarmListResponder = () => {
+        const payload = {CURRENT_TIME: Math.floor(Date.now() / 1000)};
+        payload[KEY_INDICES.GET_ALARM_RESULT] = 0;
+        return payload;
+    };
+    alarmSetResponder = (msg) => ('CANCEL_ALARM_TIME' in msg ? -4 : 0);
+    assert.strictEqual(localActions.tryHandle({PROMPT: '取消明早十点闹钟，设置今天晚上十点闹钟'}), true);
+    await tick(120);
+    ok('compound fail-isolation: cancel attempted', sentMessages.some(m2 => 'CANCEL_ALARM_TIME' in m2));
+    ok('compound fail-isolation: set alarm STILL executed', sentMessages.some(m2 => 'SET_ALARM_TIME' in m2));
+    const compReply1 = chatText();
+    ok('compound fail-isolation: reports BOTH step 1 failure and step 2 success',
+        compReply1.indexOf('1. ') >= 0 && compReply1.indexOf('未找到') >= 0 &&
+        compReply1.indexOf('2. ') >= 0 && compReply1.indexOf('闹钟已定') >= 0);
+
+    // 6. Cancel fallback lookup: exact-second cancel misses (-4) because watch alarm has +15s offset,
+    //    fallback get_alarm matches same day/hour/minute and cancels successfully alongside step 2!
+    resetCapture();
+    const nowLive = new Date();
+    const tom10 = new Date(nowLive.getFullYear(), nowLive.getMonth(), nowLive.getDate() + 1, 10, 0, 15, 0);
+    const tom10Unix = Math.floor(tom10.getTime() / 1000);
+    alarmListResponder = () => {
+        const payload = {CURRENT_TIME: Math.floor(nowLive.getTime() / 1000)};
+        payload[KEY_INDICES.GET_ALARM_RESULT] = 1;
+        payload[KEY_INDICES.GET_ALARM_RESULT + 1] = tom10Unix;
+        return payload;
+    };
+    alarmSetResponder = (msg) => {
+        if ('CANCEL_ALARM_TIME' in msg) {
+            return msg.CANCEL_ALARM_TIME === tom10Unix ? 0 : -4;
+        }
+        return 0;
+    };
+    assert.strictEqual(localActions.tryHandle({PROMPT: '取消明早十点闹钟，设置今天晚上十点闹钟'}), true);
+    await tick(150);
+    const compReply2 = chatText();
+    ok('compound fallback match: cancels +15s alarm AND sets tonight alarm',
+        compReply2.indexOf('1. 已取消明天 10:00的闹钟') >= 0 &&
+        compReply2.indexOf('2. 闹钟已定') >= 0);
+    alarmSetResponder = null;
 
     console.log('test_local_intents: all ' + passed + ' checks passed');
 })().catch(function(e) {

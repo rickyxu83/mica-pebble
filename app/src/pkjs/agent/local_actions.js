@@ -167,34 +167,43 @@ function alarmErrorText(result) {
 // Timers and alarms (watch wakeups via the existing actions chain)
 // ---------------------------------------------------------------------------
 
-function doTimer(session, userText, intent) {
+function doTimer(session, userText, intent, onDone) {
+    var finish = onDone || function(msg, ttsMsg) {
+        reply(session, userText, msg);
+        if (ttsMsg) tts.speakConfirmation(ttsMsg);
+    };
     callAction(session, {
         action: 'set_alarm', isTimer: true, duration: intent.seconds,
         name: intent.name || null, cancel: false
     }, function(result) {
         if (result && result.status === 'ok') {
             var zh = isChinese();
-            var confirmMsg;
             if (intent.name === '番茄钟') {
-                confirmMsg = zh ? '番茄钟已开始：专注 ' + humanDuration(intent.seconds) + '，到点手表会震动。' :
-                    'Pomodoro started: focus for ' + humanDuration(intent.seconds) + '. The watch will vibrate when time is up.';
-                reply(session, userText, confirmMsg);
-                tts.speakConfirmation(zh ? '番茄钟已开始，' + humanDuration(intent.seconds) :
-                    'Pomodoro started, ' + humanDuration(intent.seconds));
+                finish(
+                    zh ? '番茄钟已开始：专注 ' + humanDuration(intent.seconds) + '，到点手表会震动。' :
+                        'Pomodoro started: focus for ' + humanDuration(intent.seconds) + '. The watch will vibrate when time is up.',
+                    zh ? '番茄钟已开始，' + humanDuration(intent.seconds) :
+                        'Pomodoro started, ' + humanDuration(intent.seconds)
+                );
             } else {
-                confirmMsg = zh ? '计时器已开始：' + humanDuration(intent.seconds) + '，到点手表会震动提醒。' :
-                    'Timer started: ' + humanDuration(intent.seconds) + '. The watch will vibrate when time is up.';
-                reply(session, userText, confirmMsg);
-                tts.speakConfirmation(zh ? '计时器已开始，' + humanDuration(intent.seconds) :
-                    'Timer started, ' + humanDuration(intent.seconds));
+                finish(
+                    zh ? '计时器已开始：' + humanDuration(intent.seconds) + '，到点手表会震动提醒。' :
+                        'Timer started: ' + humanDuration(intent.seconds) + '. The watch will vibrate when time is up.',
+                    zh ? '计时器已开始，' + humanDuration(intent.seconds) :
+                        'Timer started, ' + humanDuration(intent.seconds)
+                );
             }
         } else {
-            reply(session, userText, alarmErrorText(result));
+            finish(alarmErrorText(result));
         }
     });
 }
 
-function doAlarm(session, userText, intent) {
+function doAlarm(session, userText, intent, onDone) {
+    var finish = onDone || function(msg, ttsMsg) {
+        reply(session, userText, msg);
+        if (ttsMsg) tts.speakConfirmation(ttsMsg);
+    };
     var action = {
         action: 'set_alarm', isTimer: false, time: intent.at.toISOString(),
         name: intent.name || null, cancel: false
@@ -207,21 +216,25 @@ function doAlarm(session, userText, intent) {
             var zh = isChinese();
             var when = formatClock(intent.at, new Date());
             if (intent.delayedSeconds) {
-                reply(session, userText, zh ? '好，' + humanDuration(intent.delayedSeconds) + '后提醒你' +
-                    (intent.name ? '：' + intent.name : '') + '（' + when + '）。' :
-                    'OK, reminding you in ' + humanDuration(intent.delayedSeconds) +
-                    (intent.name ? ': ' + intent.name : '') + ' (' + when + ').');
-                tts.speakConfirmation(zh ? '已设置' + humanDuration(intent.delayedSeconds) + '后的提醒' :
-                    'Reminder set for ' + humanDuration(intent.delayedSeconds) + ' from now');
+                finish(
+                    zh ? '好，' + humanDuration(intent.delayedSeconds) + '后提醒你' +
+                        (intent.name ? '：' + intent.name : '') + '（' + when + '）。' :
+                        'OK, reminding you in ' + humanDuration(intent.delayedSeconds) +
+                        (intent.name ? ': ' + intent.name : '') + ' (' + when + ').',
+                    zh ? '已设置' + humanDuration(intent.delayedSeconds) + '后的提醒' :
+                        'Reminder set for ' + humanDuration(intent.delayedSeconds) + ' from now'
+                );
             } else {
-                reply(session, userText, zh ? '闹钟已定：' + when + repeatText(intent.repeat) +
-                    (intent.name ? '，' + intent.name : '') + '。' :
-                    'Alarm set: ' + when + repeatText(intent.repeat) +
-                    (intent.name ? ', ' + intent.name : '') + '.');
-                tts.speakConfirmation(zh ? '闹钟已定，' + when : 'Alarm set, ' + when);
+                finish(
+                    zh ? '闹钟已定：' + when + repeatText(intent.repeat) +
+                        (intent.name ? '，' + intent.name : '') + '。' :
+                        'Alarm set: ' + when + repeatText(intent.repeat) +
+                        (intent.name ? ', ' + intent.name : '') + '.',
+                    zh ? '闹钟已定，' + when : 'Alarm set, ' + when
+                );
             }
         } else {
-            reply(session, userText, alarmErrorText(result));
+            finish(alarmErrorText(result));
         }
     });
 }
@@ -229,7 +242,11 @@ function doAlarm(session, userText, intent) {
 // One-shot reminders go through the same set_reminder action the AI
 // tool uses: stored on the phone and inserted as a Timeline pin; the
 // watch just records that a reminder was set. No wakeup alarm is created.
-function doReminder(session, userText, intent) {
+function doReminder(session, userText, intent, onDone) {
+    var finish = onDone || function(msg, ttsMsg) {
+        reply(session, userText, msg);
+        if (ttsMsg) tts.speakConfirmation(ttsMsg);
+    };
     var zh = isChinese();
     var title = intent.title || (zh ? '提醒' : 'Reminder');
     callAction(session, {
@@ -238,12 +255,14 @@ function doReminder(session, userText, intent) {
     }, function(result) {
         if (result && (result.status === 'ok' || result.warning)) {
             var when = formatClock(intent.at, new Date());
-            reply(session, userText, zh ? '提醒已设：' + when + '，' + title +
-                '。到时会出现在手表时间线里。' :
-                'Reminder set: ' + when + ', ' + title + '. It will show up in the watch Timeline.');
-            tts.speakConfirmation(zh ? '提醒已设，' + when : 'Reminder set, ' + when);
+            finish(
+                zh ? '提醒已设：' + when + '，' + title +
+                    '。到时会出现在手表时间线里。' :
+                    'Reminder set: ' + when + ', ' + title + '. It will show up in the watch Timeline.',
+                zh ? '提醒已设，' + when : 'Reminder set, ' + when
+            );
         } else {
-            reply(session, userText, zh ? '提醒没设上：' + ((result && result.error) || '未知错误') :
+            finish(zh ? '提醒没设上：' + ((result && result.error) || '未知错误') :
                 'Could not set the reminder: ' + ((result && result.error) || 'unknown error'));
         }
     });
@@ -286,14 +305,15 @@ function cancelJobsSequentially(session, jobs, callback) {
     next();
 }
 
-function cancelKind(session, userText, isTimer) {
+function cancelKind(session, userText, isTimer, onDone) {
+    var finish = onDone || function(msg) { reply(session, userText, msg); };
     getList(session, isTimer, function(err, list) {
         if (err) {
-            reply(session, userText, alarmErrorText(err));
+            finish(alarmErrorText(err));
             return;
         }
         if (!list.length) {
-            reply(session, userText, isChinese() ?
+            finish(isChinese() ?
                 (isTimer ? '现在没有计时器。' : '现在没有闹钟。') :
                 (isTimer ? 'No timers right now.' : 'No alarms right now.'));
             return;
@@ -302,20 +322,51 @@ function cancelKind(session, userText, isTimer) {
             return {isTimer: isTimer, time: entry.expirationTimeForDeletingAndWidgets || entry.time};
         });
         cancelJobsSequentially(session, jobs, function(ok) {
-            reply(session, userText, isChinese() ?
+            finish(isChinese() ?
                 '已取消全部 ' + ok + ' 个' + (isTimer ? '计时器' : '闹钟') + '。' :
                 'Cancelled all ' + ok + (isTimer ? ' timers.' : ' alarms.'));
         });
     });
 }
 
-function doCancel(session, userText, intent) {
+function findMatchingScheduledAlarm(list, targetAt, dayExplicit) {
+    if (!list || !list.length || !targetAt) {
+        return null;
+    }
+    var targetY = targetAt.getFullYear();
+    var targetM = targetAt.getMonth();
+    var targetD = targetAt.getDate();
+    var targetH = targetAt.getHours();
+    var targetMin = targetAt.getMinutes();
+    var sameDayMatch = null;
+    var sameTimeMatch = null;
+    for (var i = 0; i < list.length; i++) {
+        var entry = list[i];
+        var rawTime = entry && (entry.expirationTimeForDeletingAndWidgets || entry.time);
+        if (!rawTime) continue;
+        var d = new Date(rawTime);
+        if (isNaN(d.getTime())) continue;
+        if (d.getHours() === targetH && d.getMinutes() === targetMin) {
+            if (d.getFullYear() === targetY && d.getMonth() === targetM && d.getDate() === targetD) {
+                sameDayMatch = entry;
+                break;
+            }
+            if (!sameTimeMatch) {
+                sameTimeMatch = entry;
+            }
+        }
+    }
+    return sameDayMatch || (dayExplicit ? null : sameTimeMatch);
+}
+
+function doCancel(session, userText, intent, onDone) {
+    var finish = onDone || function(msg) { reply(session, userText, msg); };
     if (intent.target === 'all') {
-        cancelAll(session, userText);
+        cancelAll(session, userText, finish);
         return;
     }
     if (intent.target === 'timers' || intent.target === 'alarms') {
-        cancelKind(session, userText, intent.target === 'timers');
+        cancelKind(session, userText, intent.target === 'timers', finish);
         return;
     }
     var isTimer = intent.target === 'timer';
@@ -323,7 +374,7 @@ function doCancel(session, userText, intent) {
         // Named cancel (e.g. 番茄钟): find it in the list, cancel by time.
         getList(session, isTimer, function(err, list) {
             if (err) {
-                reply(session, userText, alarmErrorText(err));
+                finish(alarmErrorText(err));
                 return;
             }
             var found = null;
@@ -331,49 +382,75 @@ function doCancel(session, userText, intent) {
                 if (entry.name === intent.name) found = entry;
             });
             if (!found) {
-                reply(session, userText, isChinese() ? '现在没有' + intent.name + '在跑。' :
+                finish(isChinese() ? '现在没有' + intent.name + '在跑。' :
                     'No ' + displayName(intent.name) + ' is running right now.');
                 return;
             }
             cancelOne(session, isTimer, found.expirationTimeForDeletingAndWidgets || found.time, function(result) {
                 if (result && result.status === 'ok') {
-                    reply(session, userText, isChinese() ? '已取消' + intent.name + '。' :
+                    finish(isChinese() ? '已取消' + intent.name + '。' :
                         'Cancelled ' + displayName(intent.name) + '.');
                 } else {
-                    reply(session, userText, alarmErrorText(result));
+                    finish(alarmErrorText(result));
                 }
             });
         });
         return;
     }
     if (intent.at) {
+        var whenLabel = formatClock(intent.at, new Date());
         cancelOne(session, isTimer, intent.at.toISOString(), function(result) {
             if (result && result.status === 'ok') {
-                reply(session, userText, isChinese() ? '已取消' + formatClock(intent.at, new Date()) + '的闹钟。' :
-                    'Cancelled the alarm set for ' + formatClock(intent.at, new Date()) + '.');
-            } else {
-                reply(session, userText, alarmErrorText(result));
+                finish(isChinese() ? '已取消' + whenLabel + '的闹钟。' :
+                    'Cancelled the alarm set for ' + whenLabel + '.');
+                return;
             }
+            // Exact-second cancel missed (e.g. non-zero seconds or dayless clock
+            // lookup): inspect Mica's pending watch alarms and match by minute.
+            if (result && /no alarm set|No .* were set/.test(result.error || '')) {
+                getList(session, isTimer, function(listErr, list) {
+                    var matched = !listErr ? findMatchingScheduledAlarm(list, intent.at, intent.dayExplicit) : null;
+                    if (!matched) {
+                        finish(isChinese() ?
+                            '未找到' + whenLabel + '的闹钟（仅支持取消 Mica 内设置的闹钟）。' :
+                            'No Mica alarm found for ' + whenLabel + ' (only alarms created in Mica can be cancelled).');
+                        return;
+                    }
+                    var matchedTime = matched.expirationTimeForDeletingAndWidgets || matched.time;
+                    var matchedLabel = formatClock(new Date(matchedTime), new Date());
+                    cancelOne(session, isTimer, matchedTime, function(retryRes) {
+                        if (retryRes && retryRes.status === 'ok') {
+                            finish(isChinese() ? '已取消' + matchedLabel + '的闹钟。' :
+                                'Cancelled the alarm set for ' + matchedLabel + '.');
+                        } else {
+                            finish(alarmErrorText(retryRes));
+                        }
+                    });
+                });
+                return;
+            }
+            finish(alarmErrorText(result));
         });
         return;
     }
     // No qualifier: the watch cancels the earliest one of this kind.
     cancelOne(session, isTimer, null, function(result) {
         if (result && result.status === 'ok') {
-            reply(session, userText, isChinese() ?
+            finish(isChinese() ?
                 (isTimer ? '已取消最近的一个计时器。' : '已取消最近的一个闹钟。') :
                 (isTimer ? 'Cancelled the most recent timer.' : 'Cancelled the most recent alarm.'));
         } else {
-            reply(session, userText, alarmErrorText(result));
+            finish(alarmErrorText(result));
         }
     });
 }
 
-function cancelAll(session, userText) {
+function cancelAll(session, userText, onDone) {
+    var finish = onDone || function(msg) { reply(session, userText, msg); };
     getList(session, false, function(errA, alarms) {
         getList(session, true, function(errT, timers) {
             if (errA || errT) {
-                reply(session, userText, isChinese() ? '读取列表失败，请再试一次。' :
+                finish(isChinese() ? '读取列表失败，请再试一次。' :
                     'Could not read the lists. Please try again.');
                 return;
             }
@@ -381,19 +458,20 @@ function cancelAll(session, userText) {
             (alarms || []).forEach(function(a) { jobs.push({isTimer: false, time: a.time}); });
             (timers || []).forEach(function(t) { jobs.push({isTimer: true, time: t.expirationTimeForDeletingAndWidgets}); });
             if (!jobs.length) {
-                reply(session, userText, isChinese() ? '现在没有闹钟或计时器。' :
+                finish(isChinese() ? '现在没有闹钟或计时器。' :
                     'No alarms or timers right now.');
                 return;
             }
             cancelJobsSequentially(session, jobs, function(ok) {
-                reply(session, userText, isChinese() ? '已取消全部 ' + ok + ' 个闹钟和计时器。' :
+                finish(isChinese() ? '已取消全部 ' + ok + ' 个闹钟和计时器。' :
                     'Cancelled all ' + ok + ' alarms and timers.');
             });
         });
     });
 }
 
-function doList(session, userText, intent) {
+function doList(session, userText, intent, onDone) {
+    var finish = onDone || function(msg) { reply(session, userText, msg); };
     var wantAlarms = intent.target === 'alarm' || intent.target === 'both';
     var wantTimers = intent.target === 'timer' || intent.target === 'both';
     var zh = isChinese();
@@ -401,7 +479,7 @@ function doList(session, userText, intent) {
     // Serialize watch queries so get_alarm appmessage listeners never collide.
     function fetchTimers() {
         if (!wantTimers) {
-            reply(session, userText, parts.length ? parts.join('\n') : (zh ? '现在什么都没有。' : 'Nothing scheduled right now.'));
+            finish(parts.length ? parts.join('\n') : (zh ? '现在什么都没有。' : 'Nothing scheduled right now.'));
             return;
         }
         getList(session, true, function(err, timers) {
@@ -417,7 +495,7 @@ function doList(session, userText, intent) {
                 parts.push(zh ? '计时器 ' + timers.length + ' 个：\n' + lines.join('\n') :
                     'Timers (' + timers.length + '):\n' + lines.join('\n'));
             }
-            reply(session, userText, parts.length ? parts.join('\n') : (zh ? '现在什么都没有。' : 'Nothing scheduled right now.'));
+            finish(parts.length ? parts.join('\n') : (zh ? '现在什么都没有。' : 'Nothing scheduled right now.'));
         });
     }
     if (wantAlarms) {
@@ -449,16 +527,17 @@ function ensurePeriod(text) {
     return /[。！？.!?]$/.test(text) ? text : (text + (isChinese() ? '。' : '.'));
 }
 
-function doPlugin(session, userText, intent) {
+function doPlugin(session, userText, intent, onDone) {
+    var finish = onDone || function(msg) { reply(session, userText, msg); };
     if (typeof Pebble === 'undefined' || !Pebble.invokeAction) {
-        reply(session, userText, intent.failText + (isChinese() ? '（手机应用不支持插件调用）' : ' (the phone app does not support plugin calls)'));
+        finish(intent.failText + (isChinese() ? '（手机应用不支持插件调用）' : ' (the phone app does not support plugin calls)'));
         return;
     }
     var finished = false;
     var timer = setTimeout(function() {
         if (!finished) {
             finished = true;
-            reply(session, userText, intent.failText + (isChinese() ? '（超时）' : ' (timed out)'));
+            finish(intent.failText + (isChinese() ? '（超时）' : ' (timed out)'));
         }
     }, PLUGIN_TIMEOUT_MS);
     function onResult(res) {
@@ -466,16 +545,16 @@ function doPlugin(session, userText, intent) {
         finished = true;
         clearTimeout(timer);
         if (res && res.ok) {
-            reply(session, userText, ensurePeriod(intent.doneText));
+            finish(ensurePeriod(intent.doneText));
         } else {
-            reply(session, userText, ensurePeriod(intent.failText));
+            finish(ensurePeriod(intent.failText));
         }
     }
     function onError() {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
-        reply(session, userText, ensurePeriod(intent.failText));
+        finish(ensurePeriod(intent.failText));
     }
     var call = {plugin: intent.plugin, action: intent.action};
     if (intent.args) {
@@ -517,35 +596,74 @@ function doCoach(session, userText, intent) {
 
 // ---------------------------------------------------------------------------
 
-function execute(session, userText, intent) {
+function executeSingle(session, userText, intent, onDone) {
     switch (intent.kind) {
     case 'timer':
-        doTimer(session, userText, intent);
+        doTimer(session, userText, intent, onDone);
         return;
     case 'alarm':
-        doAlarm(session, userText, intent);
+        doAlarm(session, userText, intent, onDone);
         return;
     case 'reminder':
-        doReminder(session, userText, intent);
+        doReminder(session, userText, intent, onDone);
         return;
     case 'cancel':
-        doCancel(session, userText, intent);
+        doCancel(session, userText, intent, onDone);
         return;
     case 'list':
-        doList(session, userText, intent);
+        doList(session, userText, intent, onDone);
         return;
     case 'plugin':
-        doPlugin(session, userText, intent);
+        doPlugin(session, userText, intent, onDone);
         return;
     case 'weather':
         localWeather.getReport(intent.dayOffset, intent.rainOnly, function(text) {
-            reply(session, userText, text);
+            if (onDone) onDone(text);
+            else reply(session, userText, text);
         });
         return;
     case 'coach':
         doCoach(session, userText, intent);
         return;
     }
+}
+
+function doCompound(session, userText, intents) {
+    var idx = 0;
+    var lines = [];
+    var ttsParts = [];
+    function runNext() {
+        if (idx >= intents.length) {
+            reply(session, userText, lines.join('\n'));
+            if (ttsParts.length > 0) {
+                tts.speakConfirmation(ttsParts.join('，'));
+            }
+            return;
+        }
+        var stepNum = idx + 1;
+        var current = intents[idx++];
+        try {
+            executeSingle(session, userText, current, function(msg, ttsMsg) {
+                lines.push(stepNum + '. ' + msg);
+                if (ttsMsg) {
+                    ttsParts.push(ttsMsg);
+                }
+                runNext();
+            });
+        } catch (err) {
+            lines.push(stepNum + '. ' + (isChinese() ? '执行失败：' : 'Failed: ') + (err && err.message ? err.message : err));
+            runNext();
+        }
+    }
+    runNext();
+}
+
+function execute(session, userText, intent) {
+    if (intent.kind === 'compound') {
+        doCompound(session, userText, intent.intents);
+        return;
+    }
+    executeSingle(session, userText, intent, null);
 }
 
 // data is the raw AppMessage payload carrying PROMPT. Returns true when
