@@ -180,6 +180,8 @@ struct SessionWindow {
   bool unobstructed_subscribed;
   bool mic_streaming;
   bool mic_using_adpcm;
+  bool mic_preroll_active;
+  uint32_t mic_preroll_round;
   bool mic_stream_confirmed;
   bool mic_waiting_stt;
   bool mic_cancelled;
@@ -537,6 +539,17 @@ static void prv_window_appear(Window *window) {
   layer_mark_dirty(window_get_root_layer(window));
 }
 
+static void prv_mic_adpcm_level_cb(uint8_t level, void *context);
+static void prv_mic_adpcm_stopped_cb(MicCaptureStopReason reason, void *context);
+static void prv_mic_adpcm_flushed_cb(bool ok, void *context);
+
+static void prv_cancel_mic_preroll(SessionWindow *sw) {
+  if (sw && sw->mic_preroll_active) {
+    sw->mic_preroll_active = false;
+    mic_adpcm_cancel();
+  }
+}
+
 static void prv_window_disappear(Window *window) {
   SessionWindow *sw = (SessionWindow *)window_get_user_data(window);
   // If we were waiting for QUIET_READY when covered (e.g. notification),
@@ -544,6 +557,7 @@ static void prv_window_disappear(Window *window) {
   // the user on an empty screen.
   if (sw->quiet_pending) {
     sw->dictation_pending = true;
+    prv_cancel_mic_preroll(sw);
   }
   // Leaving the window for good ends any Quiet Time hold. While dictation
   // is on screen - or still being presented, which already covers this
@@ -1687,6 +1701,7 @@ static void prv_quiet_release(SessionWindow *sw) {
     sw->quiet_timer = NULL;
   }
   sw->quiet_pending = false;
+  prv_cancel_mic_preroll(sw);
   if (!sw->quiet_engaged) {
     return;
   }
@@ -1858,6 +1873,19 @@ static void prv_start_dictation(SessionWindow *sw) {
     sw->quiet_engaged = true;
   }
   sw->quiet_pending = true;
+  prv_cancel_mic_preroll(sw);
+  if (!sw->stt_fallback_once && settings_get_stt_enabled()) {
+    uint32_t round_id = mic_adpcm_next_round();
+    MicAdpcmHandlers adpcm_handlers = {
+      .on_level = prv_mic_adpcm_level_cb,
+      .on_stopped = prv_mic_adpcm_stopped_cb,
+      .on_flushed = prv_mic_adpcm_flushed_cb,
+    };
+    if (mic_adpcm_start_preroll(round_id, adpcm_handlers, sw) == MicCaptureStartOk) {
+      sw->mic_preroll_active = true;
+      sw->mic_preroll_round = round_id;
+    }
+  }
   if (sw->quiet_timer) {
     app_timer_cancel(sw->quiet_timer);
   }
@@ -2560,6 +2588,7 @@ static void prv_cancel_mic_or_stt(SessionWindow *sw, bool notify_phone) {
     return;
   }
   prv_mic_cancel_timers(sw);
+  sw->mic_preroll_active = false;
   if (sw->mic_using_adpcm || mic_adpcm_is_busy()) {
     sw->mic_using_adpcm = false;
     sw->mic_streaming = false;
@@ -2723,6 +2752,10 @@ static void prv_mic_adpcm_stopped_cb(MicCaptureStopReason reason, void *context)
     return;
   }
   BOBBY_LOG(APP_LOG_LEVEL_WARNING, "mic_adpcm stopped unexpectedly: reason=%d", (int)reason);
+  if (sw->mic_preroll_active && !sw->mic_streaming) {
+    sw->mic_preroll_active = false;
+    return;
+  }
   DictionaryIterator *iter;
   if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
     dict_write_int32(iter, MESSAGE_KEY_STT_STOP_REASON, 100 + (int32_t)reason);
@@ -2764,35 +2797,44 @@ static void prv_mic_adpcm_flushed_cb(bool ok, void *context) {
 }
 
 static bool prv_start_mic_stream(SessionWindow *sw) {
-  uint32_t round_id = mic_adpcm_next_round();
+  uint32_t round_id = 0;
   bool using_adpcm = false;
 
   // Primary path (Plan B): local mic_capture_start() with 364 Hz HPF voice-only
   // VU needle + 8 kHz IMA-ADPCM reliable AppMessage upload (zero BLE contention).
-  MicAdpcmHandlers adpcm_handlers = {
-    .on_level = prv_mic_adpcm_level_cb,
-    .on_stopped = prv_mic_adpcm_stopped_cb,
-    .on_flushed = prv_mic_adpcm_flushed_cb,
-  };
-  MicCaptureStartResult cap_res = mic_adpcm_start(round_id, adpcm_handlers, sw);
-  if (cap_res == MicCaptureStartOk) {
+  if (sw->mic_preroll_active && mic_adpcm_is_capturing()) {
+    round_id = sw->mic_preroll_round;
+    sw->mic_preroll_active = false;
+    mic_adpcm_enable_tx();
     using_adpcm = true;
   } else {
-    BOBBY_LOG(APP_LOG_LEVEL_WARNING, "mic_adpcm_start failed (%d); falling back to mic_stream_to_phone.", (int)cap_res);
-    DictionaryIterator *iter;
-    if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
-      dict_write_int32(iter, MESSAGE_KEY_STT_STOP_REASON, 200 + (int32_t)cap_res);
-      dict_write_uint32(iter, MESSAGE_KEY_STT_ROUND, round_id);
-      app_message_outbox_send();
-    }
-    MicStreamHandlers handlers = {
-      .started = prv_mic_started_cb,
-      .stopped = prv_mic_stopped_cb,
+    sw->mic_preroll_active = false;
+    round_id = mic_adpcm_next_round();
+    MicAdpcmHandlers adpcm_handlers = {
+      .on_level = prv_mic_adpcm_level_cb,
+      .on_stopped = prv_mic_adpcm_stopped_cb,
+      .on_flushed = prv_mic_adpcm_flushed_cb,
     };
-    MicStreamStartResult res = mic_stream_to_phone_start(handlers, sw);
-    if (res != MicStreamStartOk) {
-      BOBBY_LOG(APP_LOG_LEVEL_WARNING, "mic_stream_to_phone_start failed: %d", (int)res);
-      return false;
+    MicCaptureStartResult cap_res = mic_adpcm_start(round_id, adpcm_handlers, sw);
+    if (cap_res == MicCaptureStartOk) {
+      using_adpcm = true;
+    } else {
+      BOBBY_LOG(APP_LOG_LEVEL_WARNING, "mic_adpcm_start failed (%d); falling back to mic_stream_to_phone.", (int)cap_res);
+      DictionaryIterator *iter;
+      if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
+        dict_write_int32(iter, MESSAGE_KEY_STT_STOP_REASON, 200 + (int32_t)cap_res);
+        dict_write_uint32(iter, MESSAGE_KEY_STT_ROUND, round_id);
+        app_message_outbox_send();
+      }
+      MicStreamHandlers handlers = {
+        .started = prv_mic_started_cb,
+        .stopped = prv_mic_stopped_cb,
+      };
+      MicStreamStartResult res = mic_stream_to_phone_start(handlers, sw);
+      if (res != MicStreamStartOk) {
+        BOBBY_LOG(APP_LOG_LEVEL_WARNING, "mic_stream_to_phone_start failed: %d", (int)res);
+        return false;
+      }
     }
   }
 
@@ -2831,6 +2873,7 @@ static void prv_start_dictation_now(SessionWindow *sw) {
   }
 #endif
   sw->stt_fallback_once = false;
+  prv_cancel_mic_preroll(sw);
   BOBBY_LOG(APP_LOG_LEVEL_INFO, "Starting system DictationSession directly (stt_enabled=%d).",
       (int)settings_get_stt_enabled());
   prv_start_system_dictation_now(sw);

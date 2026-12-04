@@ -20,6 +20,11 @@
 // decimation filter settles so hardware startup DC pops never enter ADPCM or
 // poison the VU meter's adaptive ceiling.
 #define ADPCM_WARMUP_CALLBACKS 8
+// Preset IMA-ADPCM initial step index to mid-range (index 32 -> step 157) with
+// ima_pred = 0 so the first loud syllable avoids the 100-300 ms slope-overload
+// ramp-up from step 7. The first packet header carries step_idx_before = 32 so
+// the phone decoder stays bit-for-bit synchronized from sample 0.
+#define ADPCM_INIT_STEP_IDX 32
 // +12 dB (x4) clean digital preamp after DC blocking: lifts un-gained watch
 // MEMS speech cleanly above IMA-ADPCM's minimum step (7) without clipping.
 #define ADPCM_PREAMP_SHIFT 2
@@ -67,6 +72,7 @@ static const int16_t s_ima_step_table[89] = {
 typedef struct {
   bool capturing;
   bool finishing;
+  bool tx_enabled;
   bool start_sent;
   bool end_sent;
   bool tx_in_flight;
@@ -142,6 +148,7 @@ static void prv_cleanup_resources(void) {
   s_cap.ring_capacity = 0;
   s_cap.capturing = false;
   s_cap.finishing = false;
+  s_cap.tx_enabled = false;
   s_cap.tx_in_flight = false;
   s_cap.tx_kind = TxNone;
   s_cap.ring_head = 0;
@@ -377,7 +384,7 @@ static void prv_capture_data_cb(const int16_t *samples, size_t sample_count, voi
     s_cap.handlers.on_level(lvl, s_cap.context);
   }
 
-  if (!s_cap.tx_in_flight && (!s_cap.start_sent || s_cap.ring_count > 0)) {
+  if (s_cap.tx_enabled && !s_cap.tx_in_flight && (!s_cap.start_sent || s_cap.ring_count > 0)) {
     prv_try_send_next();
   }
 }
@@ -421,7 +428,7 @@ static void prv_complete_flush(bool ok) {
 }
 
 static void prv_try_send_next(void) {
-  if (s_cap.tx_in_flight || (!s_cap.capturing && !s_cap.finishing)) {
+  if (!s_cap.tx_enabled || s_cap.tx_in_flight || (!s_cap.capturing && !s_cap.finishing)) {
     return;
   }
 
@@ -456,6 +463,11 @@ static void prv_try_send_next(void) {
     s_pkt[3] = (uint8_t)(((uint16_t)slot->pred_before >> 8) & 0xFF);
     s_pkt[4] = slot->step_idx_before;
     memcpy(s_pkt + ADPCM_PACKET_HEADER_BYTES, slot->data, slot->byte_len);
+    if (seq == 0) {
+      APP_LOG(APP_LOG_LEVEL_INFO, "[MIC] first_pkt round=%lu seq=0 pred=%d step_idx=%u bytes=%u",
+          (unsigned long)s_cap.round_id, (int)slot->pred_before,
+          (unsigned)slot->step_idx_before, (unsigned)slot->byte_len);
+    }
     dict_write_data(iter, MESSAGE_KEY_STT_CAP_DATA, s_pkt, ADPCM_PACKET_HEADER_BYTES + slot->byte_len);
     dict_write_uint32(iter, MESSAGE_KEY_STT_ROUND, s_cap.round_id);
   } else if (kind == TxEnd) {
@@ -538,7 +550,7 @@ static void prv_outbox_failed_cb(DictionaryIterator *iter, AppMessageResult reas
   prv_schedule_tx(ADPCM_RETRY_DELAY_MS);
 }
 
-MicCaptureStartResult mic_adpcm_start(uint32_t round_id, MicAdpcmHandlers handlers, void *context) {
+static MicCaptureStartResult prv_mic_adpcm_start_internal(uint32_t round_id, MicAdpcmHandlers handlers, void *context, bool enable_tx) {
   mic_adpcm_cancel();
 
   memset(&s_cap, 0, sizeof(s_cap));
@@ -559,6 +571,9 @@ MicCaptureStartResult mic_adpcm_start(uint32_t round_id, MicAdpcmHandlers handle
   s_cap.round_id = round_id;
   s_cap.handlers = handlers;
   s_cap.context = context;
+  s_cap.tx_enabled = enable_tx;
+  s_cap.ima_pred = 0;
+  s_cap.ima_idx = ADPCM_INIT_STEP_IDX;
   s_cap.hp_floor = LEVEL_INIT_FLOOR;
   s_cap.hp_ceil = LEVEL_INIT_FLOOR + LEVEL_MIN_SPAN;
   s_cap.warmup_left = ADPCM_WARMUP_CALLBACKS;
@@ -578,10 +593,36 @@ MicCaptureStartResult mic_adpcm_start(uint32_t round_id, MicAdpcmHandlers handle
   }
 
   s_cap.capturing = true;
-  BOBBY_LOG(APP_LOG_LEVEL_INFO, "mic_adpcm started (round %lu, 8 kHz IMA-ADPCM, 364 Hz HPF VU)",
-      (unsigned long)round_id);
-  prv_try_send_next();
+  if (enable_tx) {
+    APP_LOG(APP_LOG_LEVEL_INFO, "[MIC] start round=%lu init_step_idx=%d",
+        (unsigned long)round_id, (int)ADPCM_INIT_STEP_IDX);
+    prv_try_send_next();
+  } else {
+    APP_LOG(APP_LOG_LEVEL_INFO, "[MIC] preroll_start round=%lu init_step_idx=%d",
+        (unsigned long)round_id, (int)ADPCM_INIT_STEP_IDX);
+  }
   return MicCaptureStartOk;
+}
+
+MicCaptureStartResult mic_adpcm_start(uint32_t round_id, MicAdpcmHandlers handlers, void *context) {
+  return prv_mic_adpcm_start_internal(round_id, handlers, context, true);
+}
+
+MicCaptureStartResult mic_adpcm_start_preroll(uint32_t round_id, MicAdpcmHandlers handlers, void *context) {
+  return prv_mic_adpcm_start_internal(round_id, handlers, context, false);
+}
+
+void mic_adpcm_enable_tx(void) {
+  if ((!s_cap.capturing && !s_cap.finishing) || s_cap.tx_enabled) {
+    return;
+  }
+  s_cap.tx_enabled = true;
+  APP_LOG(APP_LOG_LEVEL_INFO, "[MIC] preroll_enable_tx round=%lu slots=%u active_b=%u",
+      (unsigned long)s_cap.round_id, (unsigned)s_cap.ring_count,
+      (unsigned)(s_cap.active_slot_open ? s_cap.active_slot.byte_len : 0));
+  if (!s_cap.tx_in_flight) {
+    prv_try_send_next();
+  }
 }
 
 void mic_adpcm_finish(void) {
@@ -589,6 +630,7 @@ void mic_adpcm_finish(void) {
     return;
   }
   s_cap.capturing = false;
+  s_cap.tx_enabled = true;
   mic_capture_stop();
   prv_enqueue_active_slot();
   s_cap.finishing = true;
@@ -598,6 +640,10 @@ void mic_adpcm_finish(void) {
 }
 
 void mic_adpcm_cancel(void) {
+  if (s_cap.capturing && !s_cap.tx_enabled) {
+    APP_LOG(APP_LOG_LEVEL_INFO, "[MIC] preroll_discard round=%lu slots=%u",
+        (unsigned long)s_cap.round_id, (unsigned)s_cap.ring_count);
+  }
   if (s_cap.capturing) {
     mic_capture_stop();
   }

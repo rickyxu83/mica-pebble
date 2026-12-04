@@ -99,6 +99,8 @@ struct RootWindow {
   // In-place Walkie-Talkie PTT state (no window switch while recording/STT)
   RootVoiceState voice_state;
   bool ptt_checking_stt;
+  bool ptt_preroll_active;
+  uint32_t ptt_preroll_round;
   bool pending_dictation_push;
   bool stt_synced_this_appear;
   bool mic_using_adpcm;
@@ -145,7 +147,7 @@ static void prv_activate_channel(RootWindow *rw, uint8_t ch);
 static void prv_step_channel(RootWindow *rw, int delta);
 static void prv_start_inplace_ptt(RootWindow *rw);
 static void prv_start_inplace_ptt_resolved(RootWindow *rw, bool defer_session_push);
-static void prv_cancel_ptt_check(RootWindow *rw);
+static void prv_cancel_ptt_check(RootWindow *rw, bool discard_preroll);
 static void prv_finish_inplace_ptt(RootWindow *rw);
 static void prv_cancel_inplace_ptt(RootWindow *rw, bool notify_phone);
 
@@ -291,8 +293,8 @@ static void prv_touch_event_handler(const TouchEvent *event, void *context) {
     rw->touch_tracking = false;
     return;
   }
-  // Ignore touch during active recording/transcribing (match test42 guard).
-  if (rw->voice_state != VoiceIdle) {
+  // Ignore touch during active recording/transcribing/probe wait (match test42 guard).
+  if (rw->voice_state != VoiceIdle || rw->ptt_checking_stt) {
     rw->touch_tracking = false;
     return;
   }
@@ -425,6 +427,8 @@ static void prv_window_appear(Window *window) {
 
   rw->voice_state = VoiceIdle;
   rw->ptt_checking_stt = false;
+  rw->ptt_preroll_active = false;
+  rw->ptt_preroll_round = 0;
   rw->pending_dictation_push = false;
   rw->stt_synced_this_appear = false;
   rw->mic_using_adpcm = false;
@@ -501,7 +505,7 @@ static void prv_deferred_push_session_cb(void *context) {
 
 static void prv_window_disappear(Window *window) {
   RootWindow *rw = window_get_user_data(window);
-  prv_cancel_ptt_check(rw);
+  prv_cancel_ptt_check(rw, true);
   if (rw->watch_ready_timer) {
     app_timer_cancel(rw->watch_ready_timer);
     rw->watch_ready_timer = NULL;
@@ -685,6 +689,13 @@ static void prv_root_adpcm_stopped_cb(MicCaptureStopReason reason, void *context
     return;
   }
   BOBBY_LOG(APP_LOG_LEVEL_WARNING, "Root mic_adpcm stopped: reason=%d", (int)reason);
+  if (rw->ptt_preroll_active && rw->voice_state == VoiceIdle) {
+    // Hardware mic stopped while still probing phone; clear pre-roll so
+    // prv_start_inplace_ptt_resolved() falls back cleanly when probe finishes.
+    rw->ptt_preroll_active = false;
+    rw->mic_using_adpcm = false;
+    return;
+  }
   prv_cancel_mic_timers(rw);
   rw->mic_using_adpcm = false;
   rw->voice_state = VoiceIdle;
@@ -740,15 +751,26 @@ static void prv_root_stream_stopped_cb(MicStreamStopReason reason, void *context
   }
 }
 
-static void prv_cancel_ptt_check(RootWindow *rw) {
+static void prv_cancel_ptt_check(RootWindow *rw, bool discard_preroll) {
   if (!rw) {
     return;
   }
+  bool was_checking = rw->ptt_checking_stt;
   if (rw->ptt_check_timer) {
     app_timer_cancel(rw->ptt_check_timer);
     rw->ptt_check_timer = NULL;
   }
   rw->ptt_checking_stt = false;
+  if (discard_preroll && rw->ptt_preroll_active) {
+    rw->ptt_preroll_active = false;
+    mic_adpcm_cancel();
+  }
+  if (discard_preroll && was_checking) {
+    prv_idle_exit_arm(rw);
+    if (rw->panel_layer) {
+      layer_mark_dirty(rw->panel_layer);
+    }
+  }
 }
 
 static void prv_ptt_check_timeout_cb(void *context) {
@@ -781,10 +803,32 @@ static void prv_start_inplace_ptt(RootWindow *rw) {
   // if the settings save happened while the watchapp was closed.
   if (connection_service_peek_pebble_app_connection() && prv_send_stt_probe()) {
     rw->ptt_checking_stt = true;
+    rw->ptt_preroll_active = false;
+    prv_idle_exit_cancel(rw);
+    // When third-party STT is currently enabled, start local ADPCM pre-roll
+    // capture immediately (zero BLE traffic until probe resolves) so the
+    // 160 ms MEMS warm-up and first syllables are captured during the probe.
+    if (settings_get_stt_enabled()) {
+      uint32_t round_id = mic_adpcm_next_round();
+      MicAdpcmHandlers adpcm_handlers = {
+        .on_level = prv_root_adpcm_level_cb,
+        .on_stopped = prv_root_adpcm_stopped_cb,
+        .on_flushed = prv_root_adpcm_flushed_cb,
+      };
+      if (mic_adpcm_start_preroll(round_id, adpcm_handlers, rw) == MicCaptureStartOk) {
+        rw->ptt_preroll_active = true;
+        rw->ptt_preroll_round = round_id;
+      }
+    }
+    APP_LOG(APP_LOG_LEVEL_INFO, "[PTT] probe_start cached_stt=%d preroll=%d",
+        (int)settings_get_stt_enabled(), (int)rw->ptt_preroll_active);
     if (rw->ptt_check_timer) {
       app_timer_cancel(rw->ptt_check_timer);
     }
     rw->ptt_check_timer = app_timer_register(ROOT_STT_CHECK_TIMEOUT_MS, prv_ptt_check_timeout_cb, rw);
+    if (rw->panel_layer) {
+      layer_mark_dirty(rw->panel_layer);
+    }
     return;
   }
   prv_start_inplace_ptt_resolved(rw, false);
@@ -794,8 +838,18 @@ static void prv_start_inplace_ptt_resolved(RootWindow *rw, bool defer_session_pu
   if (!rw || rw->voice_state != VoiceIdle) {
     return;
   }
+  APP_LOG(APP_LOG_LEVEL_INFO, "[PTT] probe_resolved stt=%d preroll=%d",
+      (int)settings_get_stt_enabled(), (int)rw->ptt_preroll_active);
   if (!settings_get_stt_enabled()) {
-    // Fallback to system dictation window when custom STT is not configured.
+    // Discard any pre-roll locally with zero BLE audio sent, then fall back
+    // directly to the system dictation window.
+    if (rw->ptt_preroll_active) {
+      rw->ptt_preroll_active = false;
+      mic_adpcm_cancel();
+    }
+    if (rw->panel_layer) {
+      layer_mark_dirty(rw->panel_layer);
+    }
     if (defer_session_push) {
       rw->pending_dictation_push = true;
       if (rw->push_session_timer) {
@@ -812,30 +866,39 @@ static void prv_start_inplace_ptt_resolved(RootWindow *rw, bool defer_session_pu
   const VibePattern pat = { .durations = s_ptt_seg, .num_segments = 1 };
   vibes_enqueue_custom_pattern(pat);
 
-  uint32_t round_id = mic_adpcm_next_round();
+  uint32_t round_id = 0;
   bool using_adpcm = false;
-  MicAdpcmHandlers adpcm_handlers = {
-    .on_level = prv_root_adpcm_level_cb,
-    .on_stopped = prv_root_adpcm_stopped_cb,
-    .on_flushed = prv_root_adpcm_flushed_cb,
-  };
-  MicCaptureStartResult cap_res = mic_adpcm_start(round_id, adpcm_handlers, rw);
-  if (cap_res == MicCaptureStartOk) {
+  if (rw->ptt_preroll_active && mic_adpcm_is_capturing()) {
+    round_id = rw->ptt_preroll_round;
+    rw->ptt_preroll_active = false;
+    mic_adpcm_enable_tx();
     using_adpcm = true;
   } else {
-    DictionaryIterator *iter;
-    if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
-      dict_write_int32(iter, MESSAGE_KEY_STT_STOP_REASON, 200 + (int32_t)cap_res);
-      dict_write_uint32(iter, MESSAGE_KEY_STT_ROUND, round_id);
-      app_message_outbox_send();
-    }
-    MicStreamHandlers stream_handlers = {
-      .started = prv_root_stream_started_cb,
-      .stopped = prv_root_stream_stopped_cb,
+    rw->ptt_preroll_active = false;
+    round_id = mic_adpcm_next_round();
+    MicAdpcmHandlers adpcm_handlers = {
+      .on_level = prv_root_adpcm_level_cb,
+      .on_stopped = prv_root_adpcm_stopped_cb,
+      .on_flushed = prv_root_adpcm_flushed_cb,
     };
-    if (mic_stream_to_phone_start(stream_handlers, rw) != MicStreamStartOk) {
-      session_window_push(0, NULL);
-      return;
+    MicCaptureStartResult cap_res = mic_adpcm_start(round_id, adpcm_handlers, rw);
+    if (cap_res == MicCaptureStartOk) {
+      using_adpcm = true;
+    } else {
+      DictionaryIterator *iter;
+      if (app_message_outbox_begin(&iter) == APP_MSG_OK && iter) {
+        dict_write_int32(iter, MESSAGE_KEY_STT_STOP_REASON, 200 + (int32_t)cap_res);
+        dict_write_uint32(iter, MESSAGE_KEY_STT_ROUND, round_id);
+        app_message_outbox_send();
+      }
+      MicStreamHandlers stream_handlers = {
+        .started = prv_root_stream_started_cb,
+        .stopped = prv_root_stream_stopped_cb,
+      };
+      if (mic_stream_to_phone_start(stream_handlers, rw) != MicStreamStartOk) {
+        session_window_push(0, NULL);
+        return;
+      }
     }
   }
 
@@ -1028,6 +1091,8 @@ static void prv_panel_update_proc(Layer *layer, GContext *ctx) {
     left_badge = "TX ON";
   } else if (rw->voice_state == VoiceTranscribing) {
     left_badge = "RX";
+  } else if (rw->ptt_checking_stt) {
+    left_badge = "PREP";
   } else {
     left_badge = (rw->standby_phase % 2 == 0) ? "TX/RX" : "RX ·";
   }
@@ -1042,6 +1107,8 @@ static void prv_panel_update_proc(Layer *layer, GContext *ctx) {
     snprintf(mid_buf, sizeof(mid_buf), "REC %ds", (int)rw->mic_elapsed_sec);
   } else if (rw->voice_state == VoiceTranscribing) {
     snprintf(mid_buf, sizeof(mid_buf), "STT");
+  } else if (rw->ptt_checking_stt) {
+    snprintf(mid_buf, sizeof(mid_buf), "INIT");
   } else if (rw->bt_connected) {
     snprintf(mid_buf, sizeof(mid_buf), "SQL");
   } else {
@@ -1069,6 +1136,8 @@ static void prv_panel_update_proc(Layer *layer, GContext *ctx) {
     lit_bars = 5;
   } else if (rw->voice_state == VoiceTranscribing) {
     lit_bars = 3 + (rw->stt_scan_pos % 2);
+  } else if (rw->ptt_checking_stt) {
+    lit_bars = 3 + (rw->standby_phase % 2);
   } else if (rw->bt_connected) {
     lit_bars = (bat.charge_percent >= 80) ? 5 :
                (bat.charge_percent >= 60) ? 4 :
@@ -1131,7 +1200,9 @@ static void prv_panel_update_proc(Layer *layer, GContext *ctx) {
       main_line = zh ? "更多菜单" : "MORE MENU";
       break;
   }
-  if (rw->notice_text[0]) {
+  if (rw->ptt_checking_stt) {
+    snprintf(sub_buf, sizeof(sub_buf), "%s", zh ? "正在准备频道…" : "Starting mic...");
+  } else if (rw->notice_text[0]) {
     snprintf(sub_buf, sizeof(sub_buf), "%s", rw->notice_text);
   } else if (rw->cobble_warning) {
     snprintf(sub_buf, sizeof(sub_buf), "COBBLE WARNING");
@@ -1149,7 +1220,7 @@ static void prv_panel_update_proc(Layer *layer, GContext *ctx) {
       GRect(24, hero_y, w - 48, 34),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
-  if (rw->voice_state == VoiceIdle) {
+  if (rw->voice_state == VoiceIdle && !rw->ptt_checking_stt) {
     const int16_t arrow_mid_y = hero_y + 19;
     prv_draw_triangle_arrow(ctx, 13, arrow_mid_y, true);
     prv_draw_triangle_arrow(ctx, w - 14, arrow_mid_y, false);
@@ -1162,7 +1233,7 @@ static void prv_panel_update_proc(Layer *layer, GContext *ctx) {
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   if (show_sub) {
-    GFont sub_font = (rw->notice_text[0] && zh)
+    GFont sub_font = ((rw->ptt_checking_stt || rw->notice_text[0]) && zh)
         ? prv_radio_hint_font(true)
         : fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
     graphics_draw_text(ctx, sub_buf, sub_font,
@@ -1247,13 +1318,15 @@ static void prv_panel_update_proc(Layer *layer, GContext *ctx) {
   // our matching action pill right inside the accessory space beside it so the
   // bottom bar stays 100% integrated with zero layout jump!
   GFont ptt_font = prv_radio_hint_font(zh);
-  if (rw->voice_state == VoiceRecording && has_mic_acc) {
+  if ((rw->voice_state == VoiceRecording || rw->ptt_checking_stt) && has_mic_acc) {
     const GRect acc_pill = GRect(mic_acc.origin.x + 4, mic_acc.origin.y + 3,
                                  mic_acc.size.w - 10, mic_acc.size.h - 6);
     graphics_context_set_fill_color(ctx, GColorBlack);
     graphics_fill_rect(ctx, acc_pill, 5, GCornersAll);
     graphics_context_set_text_color(ctx, GColorWhite);
-    const char *acc_label = zh ? "短按发送·取消" : "SEL:SEND·BK";
+    const char *acc_label = rw->ptt_checking_stt
+        ? (zh ? "准备录音·取消" : "STARTING·BK")
+        : (zh ? "短按发送·取消" : "SEL:SEND·BK");
     const int16_t acc_ty = acc_pill.origin.y +
         (zh && settings_get_use_system_cjk_font() ? 3 : 5);
     graphics_draw_text(ctx, acc_label, ptt_font,
@@ -1269,6 +1342,8 @@ static void prv_panel_update_proc(Layer *layer, GContext *ctx) {
       ptt_label = zh ? "短按发送 · 返回取消" : "SELECT: SEND · BACK: CANCEL";
     } else if (rw->voice_state == VoiceTranscribing) {
       ptt_label = zh ? "正在识别 · 返回取消" : "TRANSCRIBING · BACK: CANCEL";
+    } else if (rw->ptt_checking_stt) {
+      ptt_label = zh ? "准备录音 · 返回取消" : "STARTING · BACK: CANCEL";
     } else {
       ptt_label = zh ? "短按打开 · 长按说话" : "CLICK: OPEN · HOLD: TALK";
     }
@@ -1307,7 +1382,7 @@ static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
 
   Tuple *quiet_ready = dict_find(iter, MESSAGE_KEY_QUIET_READY);
   if (quiet_ready && rw->ptt_checking_stt) {
-    prv_cancel_ptt_check(rw);
+    prv_cancel_ptt_check(rw, false);
     prv_start_inplace_ptt_resolved(rw, true);
     return;
   }
@@ -1433,7 +1508,7 @@ static void prv_connection_changed(bool connected, void *context) {
 }
 
 static void prv_step_channel(RootWindow *rw, int delta) {
-  if (!rw || rw->voice_state != VoiceIdle) {
+  if (!rw || rw->voice_state != VoiceIdle || rw->ptt_checking_stt) {
     return;
   }
   int next = (int)rw->selected_channel + delta;
@@ -1498,7 +1573,7 @@ static void prv_select_clicked(ClickRecognizerRef recognizer, void *context) {
     prv_finish_inplace_ptt(rw);
     return;
   }
-  if (rw->voice_state == VoiceTranscribing) {
+  if (rw->voice_state == VoiceTranscribing || rw->ptt_checking_stt) {
     return;
   }
   prv_activate_channel(rw, rw->selected_channel);
@@ -1507,7 +1582,7 @@ static void prv_select_clicked(ClickRecognizerRef recognizer, void *context) {
 static void prv_select_long_clicked(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   RootWindow *rw = (RootWindow *)context;
-  if (rw->voice_state == VoiceIdle) {
+  if (rw->voice_state == VoiceIdle && !rw->ptt_checking_stt) {
     prv_start_inplace_ptt(rw);
   }
 }
@@ -1516,7 +1591,7 @@ static void prv_back_clicked(ClickRecognizerRef recognizer, void *context) {
   (void)recognizer;
   RootWindow *rw = (RootWindow *)context;
   if (rw->ptt_checking_stt) {
-    prv_cancel_ptt_check(rw);
+    prv_cancel_ptt_check(rw, true);
     return;
   }
   if (rw->voice_state != VoiceIdle) {

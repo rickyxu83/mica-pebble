@@ -595,6 +595,37 @@ xhrBehavior = { status: 200, responseText: '{"text":"端点测试"}', lastReques
     assert.ok(riffIdx >= 0, 'expected RIFF WAV in multipart body');
     assert.strictEqual(bodyBuf.readUInt32LE(riffIdx + 24), 8000, 'expected 8000 Hz WAV');
     assert.strictEqual(bodyBuf.readUInt32LE(riffIdx + 40), 2560, 'expected deduplicated 2560 PCM bytes');
+
+    // Verify preset initial step_idx=32 (step 157, pred=0) eliminates onset slope
+    // overload on the very first 20 ms (160 samples) of a loud syllable vs idx=0.
+    function encodeOnset(initIdx, amp) {
+        pred = 0;
+        idx = initIdx;
+        const p = makeAdpcmPacket(0, 160, amp);
+        assert.strictEqual(p.pkt[2], 0, 'pred_lo=0');
+        assert.strictEqual(p.pkt[3], 0, 'pred_hi=0');
+        assert.strictEqual(p.pkt[4], initIdx, 'step_idx_before matches initIdx');
+        const dec = stt.decodeImaAdpcmBlock(p.pkt);
+        const dv = new DataView(dec.pcm.buffer);
+        let sPow = 0, ePow = 0;
+        for (let i = 0; i < 160; i++) {
+            const d = dv.getInt16(i * 2, true);
+            const o = p.orig[i];
+            sPow += o * o;
+            ePow += (o - d) * (o - d);
+        }
+        return 10 * Math.log10(sPow / Math.max(1, ePow));
+    }
+    const coldSpeechSnr = encodeOnset(0, 2000);
+    const warmSpeechSnr = encodeOnset(32, 2000);
+    assert.ok(warmSpeechSnr > coldSpeechSnr + 10,
+        'expected step_idx=32 normal onset SNR (' + warmSpeechSnr.toFixed(1) + ' dB) >> cold idx=0 (' + coldSpeechSnr.toFixed(1) + ' dB)');
+    assert.ok(warmSpeechSnr > 25,
+        'expected step_idx=32 normal onset SNR > 25 dB, got ' + warmSpeechSnr.toFixed(1));
+    const coldLoudSnr = encodeOnset(0, 8000);
+    const warmLoudSnr = encodeOnset(32, 8000);
+    assert.ok(warmLoudSnr > coldLoudSnr + 5,
+        'expected step_idx=32 loud onset SNR (' + warmLoudSnr.toFixed(1) + ' dB) >> cold idx=0 (' + coldLoudSnr.toFixed(1) + ' dB)');
 }
 
 // ---- Async tail: retry behaviour ----
