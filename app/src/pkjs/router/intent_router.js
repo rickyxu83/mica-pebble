@@ -9,7 +9,7 @@ function handlePrompt(prompt, threadId, opts, onDone) {
     });
     if (!handled) {
         agentRunner.run(prompt, threadId, opts, onDone);
-    } else if (onDone) {
+    } else if (handled !== 'coach' && onDone) {
         onDone(null, 'local');
     }
 }

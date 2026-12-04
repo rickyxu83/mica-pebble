@@ -237,7 +237,7 @@ function tryHandle(prompt, opts, onCoachPrompt) {
                 sendFn(block || (zh ? '今日简报将在 Phase 3 接入 AI 生成。' : 'Daily brief AI ready in Phase 3.'));
             }
         });
-        return true;
+        return 'coach';
     }
 
     if (parsed.kind === 'compound') {
