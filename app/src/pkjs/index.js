@@ -128,7 +128,7 @@ function onWebviewClosed(e) {
 
 function boot() {
     var purged = store.purgeLegacyIfNeeded();
-    quiet.stop();
+    quiet.startupRestore();
     location.update();
     transport.init();
     transport.onMessage(handleInbox);

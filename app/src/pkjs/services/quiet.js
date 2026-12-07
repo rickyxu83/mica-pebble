@@ -125,17 +125,7 @@ function restoreFromStore(cb) {
     });
 }
 
-function start(cb) {
-    if (!hasPluginApi()) {
-        if (cb) cb();
-        return;
-    }
-    if (s_active) {
-        if (cb) cb();
-        return;
-    }
-    s_starting = true;
-    s_stopAfterStart = false;
+function engage(cb) {
     readCurrentState(function(readErr, state) {
         if (readErr || !state) {
             s_starting = false;
@@ -169,6 +159,30 @@ function start(cb) {
     });
 }
 
+function start(cb) {
+    if (!hasPluginApi()) {
+        if (cb) cb();
+        return;
+    }
+    if (s_active) {
+        if (cb) cb();
+        return;
+    }
+    s_starting = true;
+    s_stopAfterStart = false;
+    // Stale archive from a crashed/killed previous session: restore the user's
+    // original state first so we never save a Mica-engaged DND state as the
+    // "original" one, then read the (clean) current state and proceed.
+    if (store.getJson(STORE_KEY, null)) {
+        diagnostics.record('quiet', 'stale archive, restore first');
+        restoreFromStore(function() {
+            engage(cb);
+        });
+        return;
+    }
+    engage(cb);
+}
+
 function stop(cb) {
     clearTimers();
     if (s_starting) {
@@ -176,6 +190,24 @@ function stop(cb) {
         if (cb) cb();
         return;
     }
+    restoreFromStore(cb);
+}
+
+// Startup self-check: if a previous pkjs session died mid-dictation, its saved
+// pre-dictation quiet state is still in the store. Restore it immediately and
+// clear the key instead of waiting for the next dictation to end.
+function startupRestore(cb) {
+    if (!hasPluginApi()) {
+        // Without the plugin we cannot restore; keep the archive so a later
+        // launch can still recover it.
+        if (cb) cb();
+        return;
+    }
+    if (!store.getJson(STORE_KEY, null)) {
+        if (cb) cb();
+        return;
+    }
+    diagnostics.record('quiet', 'startup restore');
     restoreFromStore(cb);
 }
 
@@ -190,4 +222,5 @@ function _resetForTest() {
 exports.STORE_KEY = STORE_KEY;
 exports.start = start;
 exports.stop = stop;
+exports.startupRestore = startupRestore;
 exports._resetForTest = _resetForTest;
