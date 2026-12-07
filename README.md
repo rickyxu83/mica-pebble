@@ -6,7 +6,7 @@ Mica is a bring-your-own-API AI assistant for modern Pebble watches — no Mica 
 
 Bobby 体验 + Billy 的免订阅 + pebble-ai-companion 的多 provider，三合一的 Pebble AI 助手。当前仅面向 **Pebble Time 2（emery）**。
 
-> **当前版本 v0.3.11**：已在 Pebble Time 2（emery）真机上日常使用，中英文 UI 内置；已上架 **[RePebble 商店](https://apps.repebble.com/aaa6d001f0804661b582b085)**。
+> **当前版本 v0.4.3**：已在 Pebble Time 2（emery）真机上日常使用，中英文 UI 内置；已上架 **[RePebble 商店](https://apps.repebble.com/aaa6d001f0804661b582b085)**。
 
 <p>
   <img src="docs/screenshots/mica-emery-main.png" alt="Mica emery 主界面（中文）" width="160">
@@ -43,7 +43,7 @@ Mica 在此基础上重点发展 **多 Provider、自定义 OpenAI-compatible En
 | 平台 / 功能 | 当前状态 |
 |---|---|
 | 支持平台 | 仅 **Pebble Time 2（emery）** |
-| emery 构建、打包与 RePebble 商店上架 | ✅ 已上架（v0.3.11） |
+| emery 构建、打包与 RePebble 商店上架 | ✅ 已上架（v0.4.3） |
 | 对讲机式 LCD 频道界面、原地录音与呼吸背光 | ✅ 已通过（真机日常使用） |
 | 手表麦克风直录 STT / 本地意图层 / 健康简报 | ✅ 已通过（真机日常使用） |
 | 中英文 UI、内置中文字体与生成文本语言一致 | ✅ 已通过 |
