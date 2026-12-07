@@ -388,6 +388,7 @@ void voice_engine_init(void) {
   if (s_inbox_handle != MICA_BUS_INVALID_HANDLE) {
     return;
   }
+  mic_tx_pool_init();
   s_state = VoiceStateIdle;
   prv_reset_meters();
   s_inbox_handle = bus_register_inbox(prv_on_inbox, NULL);
@@ -397,6 +398,7 @@ void voice_engine_deinit(void) {
   voice_engine_cancel(false);
   bus_unregister_inbox(s_inbox_handle);
   s_inbox_handle = MICA_BUS_INVALID_HANDLE;
+  mic_tx_pool_deinit();
   memset(&s_obs, 0, sizeof(s_obs));
   s_obs_ctx = NULL;
 }

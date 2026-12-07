@@ -10,9 +10,12 @@
 
 #define MIC_TAG "MIC"
 
-// Elastic fragmentation-safe slot pool:
-// Each slot is ~332 B. Target 75 slots (~24.9 KB = 6.0 s of 8 kHz ADPCM or 3.0 s u-law),
-// minimum 16 slots (~5.3 KB = 1.28 s ADPCM) so Turn 2+ works even under heavy heap use.
+// Resident slot pool:
+// Each slot is ~332 B. All 75 slots (~24.9 KB = 6.0 s of 8 kHz ADPCM or 3.0 s u-law)
+// are allocated ONCE at engine init and kept for the whole app lifetime, so every
+// dictation round (home first turn and conversation follow-ups alike) always has the
+// full buffer regardless of transient heap pressure from chat history / cards.
+// Minimum usable line is 16 slots (~5.3 KB = 1.28 s ADPCM).
 #define MIC_RING_MAX_SLOTS    75U
 #define MIC_RING_MIN_SLOTS    16U
 #define MIC_WARMUP_CALLBACKS  8U    // 8 * 20 ms = 160 ms MEMS PDM & 35 ms motor settle (proven on emery)
@@ -60,6 +63,52 @@ typedef struct {
 
 static MicTxState s_tx;
 
+// Resident pool storage (allocated at mic_tx_pool_init, freed only at mic_tx_pool_deinit).
+static MicaVoiceChunk *s_pool[MIC_RING_MAX_SLOTS];
+static uint8_t s_pool_cap = 0;
+
+void mic_tx_pool_init(void) {
+  if (s_pool_cap > 0) {
+    return; // Already resident.
+  }
+  for (uint8_t i = 0; i < MIC_RING_MAX_SLOTS; ++i) {
+    MicaVoiceChunk *slot = (MicaVoiceChunk *)malloc(sizeof(MicaVoiceChunk));
+    if (!slot) {
+      break;
+    }
+    s_pool[s_pool_cap++] = slot;
+  }
+  if (s_pool_cap < MIC_RING_MIN_SLOTS) {
+    // Below the usable line: do not keep a crippled pool resident.
+    MICA_LOG_E(MIC_TAG, "pool init: only %u slots (<%u min) - dictation disabled",
+        (unsigned)s_pool_cap, (unsigned)MIC_RING_MIN_SLOTS);
+    mic_tx_pool_deinit();
+    return;
+  }
+  if (s_pool_cap < MIC_RING_MAX_SLOTS) {
+    MICA_LOG_W(MIC_TAG, "pool init: resident %u/%u slots (heap tight at init)",
+        (unsigned)s_pool_cap, (unsigned)MIC_RING_MAX_SLOTS);
+  } else {
+    MICA_LOG_I(MIC_TAG, "pool init: resident %u slots (~%lu KB)",
+        (unsigned)s_pool_cap,
+        (unsigned long)((unsigned)s_pool_cap * sizeof(MicaVoiceChunk)) / 1024UL);
+  }
+}
+
+void mic_tx_pool_deinit(void) {
+  for (uint8_t i = 0; i < MIC_RING_MAX_SLOTS; ++i) {
+    if (s_pool[i]) {
+      free(s_pool[i]);
+      s_pool[i] = NULL;
+    }
+  }
+  s_pool_cap = 0;
+}
+
+uint8_t mic_tx_pool_capacity(void) {
+  return s_pool_cap;
+}
+
 static void prv_try_send_next(void);
 
 static void prv_cleanup(void) {
@@ -71,11 +120,9 @@ static void prv_cleanup(void) {
     bus_unregister_outbox(s_tx.outbox_handle);
     s_tx.outbox_handle = MICA_BUS_INVALID_HANDLE;
   }
+  // Pool slots stay resident: only clear this round's pointers into it.
   for (uint8_t i = 0; i < MIC_RING_MAX_SLOTS; ++i) {
-    if (s_tx.ring[i]) {
-      free(s_tx.ring[i]);
-      s_tx.ring[i] = NULL;
-    }
+    s_tx.ring[i] = NULL;
   }
   if (s_tx.tx_wire_buf) {
     free(s_tx.tx_wire_buf);
@@ -305,21 +352,21 @@ MicTxStatus mic_tx_start(uint32_t round_id,
   memset(&s_tx, 0, sizeof(s_tx));
   s_tx.outbox_handle = MICA_BUS_INVALID_HANDLE;
 
-  s_tx.tx_wire_buf = (uint8_t *)malloc(MICA_VOICE_PACKET_BYTES);
-  if (!s_tx.tx_wire_buf) {
+  // Reuse the resident pool allocated at engine init: every round gets the same
+  // slot count no matter how fragmented the heap is by chat history / cards.
+  if (s_pool_cap < MIC_RING_MIN_SLOTS) {
+    MICA_LOG_W(MIC_TAG, "start: pool not resident (cap=%u <%u)",
+        (unsigned)s_pool_cap, (unsigned)MIC_RING_MIN_SLOTS);
     prv_cleanup();
     return MicTxErrNoMemory;
   }
-
-  for (uint8_t i = 0; i < MIC_RING_MAX_SLOTS; ++i) {
-    MicaVoiceChunk *slot = (MicaVoiceChunk *)malloc(sizeof(MicaVoiceChunk));
-    if (!slot) {
-      break;
-    }
-    s_tx.ring[s_tx.ring_cap++] = slot;
+  for (uint8_t i = 0; i < s_pool_cap; ++i) {
+    s_tx.ring[i] = s_pool[i];
   }
-  if (s_tx.ring_cap < MIC_RING_MIN_SLOTS) {
-    MICA_LOG_W(MIC_TAG, "low heap: got %u slots (<%u)", (unsigned)s_tx.ring_cap, (unsigned)MIC_RING_MIN_SLOTS);
+  s_tx.ring_cap = s_pool_cap;
+
+  s_tx.tx_wire_buf = (uint8_t *)malloc(MICA_VOICE_PACKET_BYTES);
+  if (!s_tx.tx_wire_buf) {
     prv_cleanup();
     return MicTxErrNoMemory;
   }

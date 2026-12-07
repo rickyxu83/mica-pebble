@@ -20,6 +20,12 @@ typedef struct {
   void (*on_flushed)(bool ok, uint16_t chunks_sent, uint16_t dropped, void *ctx);
 } MicTxHandlers;
 
+// Allocate the resident ring slot pool once (called from voice_engine_init).
+// Keeps all slots for the whole app lifetime; freed only by mic_tx_pool_deinit.
+void mic_tx_pool_init(void);
+void mic_tx_pool_deinit(void);
+uint8_t mic_tx_pool_capacity(void);
+
 MicTxStatus mic_tx_start(uint32_t round_id,
                          MicaVoiceCodec codec,
                          MicTxHandlers handlers,

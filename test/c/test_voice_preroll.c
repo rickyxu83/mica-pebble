@@ -644,10 +644,59 @@ static void test_max_duration_includes_preroll_and_cancel_during_settle(void) {
   assert(s_mic_open == false);
 }
 
+// Resident pool: allocated once at voice_engine_init and kept across rounds.
+// Multiple dictation rounds (home first turn + conversation follow-ups) must see
+// the same full slot count every time.
+#define EXPECT_POOL_SLOTS 75U
+
+static void run_short_round(void) {
+  const uint64_t t0 = s_now_ms;
+  assert(voice_engine_start(false) == true);
+  sim_advance_to(t0 + VOICE_VIBE_SETTLE_MS);
+  assert(voice_engine_state() == VoiceStatePreparing);
+  // 8 warmup callbacks + 5 callbacks (100 ms) of 700 Hz tone
+  int16_t buf[320];
+  size_t sample_idx = 0;
+  for (int cb = 0; cb < 13; ++cb) {
+    if (cb < 8) {
+      memset(buf, 0, sizeof(buf));
+    } else {
+      for (int i = 0; i < 320; ++i) {
+        double ph = 2.0 * M_PI * 700.0 * (double)(sample_idx++) / 16000.0;
+        buf[i] = (int16_t)lrint(1800.0 * sin(ph));
+      }
+    }
+    feed_16k_cb(buf, 320);
+    sim_advance_to(s_now_ms + 20);
+  }
+  voice_engine_finish();
+  assert(voice_engine_state() == VoiceStateTranscribing);
+  sim_advance_to(s_now_ms + 500); // flush outbox
+  voice_engine_cancel(false);     // back to Idle for the next follow-up round
+  assert(voice_engine_state() == VoiceStateIdle);
+}
+
+static void test_pool_slots_constant_across_rounds(void) {
+  reset_sim();
+  assert(mic_tx_pool_capacity() == EXPECT_POOL_SLOTS); // resident at engine init
+
+  run_short_round(); // Round 1 (home first turn)
+  assert(mic_tx_pool_capacity() == EXPECT_POOL_SLOTS);
+  assert(s_mic_start_count == 1);
+  assert(s_packet_count > 0);
+  assert((s_voice_end_packed >> 16) == 0U); // no overflow drop with full pool
+
+  run_short_round(); // Round 2 (conversation follow-up, heap pressured by history)
+  assert(mic_tx_pool_capacity() == EXPECT_POOL_SLOTS);
+  assert(s_mic_start_count == 2);
+  assert((s_voice_end_packed >> 16) == 0U);
+}
+
 int main(void) {
   test_vibe_before_mic_and_preroll_wav_head();
   test_early_finish_during_preroll();
   test_max_duration_includes_preroll_and_cancel_during_settle();
-  printf("C host voice pre-roll tests passed (vibe-before-mic + 1s pre-roll WAV head + early finish + 15s cap)\n");
+  test_pool_slots_constant_across_rounds();
+  printf("C host voice pre-roll tests passed (vibe-before-mic + 1s pre-roll WAV head + early finish + 15s cap + resident pool)\n");
   return 0;
 }
