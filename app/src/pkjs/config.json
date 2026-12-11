@@ -159,6 +159,7 @@
         "label": "STT 服务商",
         "defaultValue": "siliconflow",
         "options": [
+          { "label": "系统听写（无需密钥）", "value": "system" },
           { "label": "硅基流动 SiliconFlow（推荐）", "value": "siliconflow" },
           { "label": "Groq（低延迟）", "value": "groq" },
           { "label": "OpenAI", "value": "openai" },
@@ -272,11 +273,12 @@
         "label": "待机自动返回表盘",
         "defaultValue": "30",
         "options": [
+          { "label": "关闭", "value": "0" },
           { "label": "30 秒（默认）", "value": "30" },
           { "label": "1 分钟", "value": "60" },
-          { "label": "20 秒", "value": "20" },
-          { "label": "15 秒", "value": "15" },
-          { "label": "关闭", "value": "0" }
+          { "label": "1 分半", "value": "90" },
+          { "label": "2 分钟", "value": "120" },
+          { "label": "3 分钟", "value": "180" }
         ]
       },
       {
@@ -293,9 +295,9 @@
       },
       {
         "type": "select",
-        "messageKey": "alarm_vibe",
-        "id": "alarm_vibe",
-        "label": "闹钟震动",
+        "messageKey": "reminder_vibe",
+        "id": "reminder_vibe",
+        "label": "提醒震动",
         "defaultValue": "5",
         "options": [
           { "label": "Reveille", "value": "1" },
@@ -306,18 +308,11 @@
         ]
       },
       {
-        "type": "select",
-        "messageKey": "timer_vibe",
-        "id": "timer_vibe",
-        "label": "计时器震动",
-        "defaultValue": "5",
-        "options": [
-          { "label": "Reveille", "value": "1" },
-          { "label": "Mario", "value": "2" },
-          { "label": "Nudge Nudge", "value": "3" },
-          { "label": "Jackhammer", "value": "4" },
-          { "label": "标准", "value": "5" }
-        ]
+        "type": "toggle",
+        "messageKey": "ring_sound",
+        "id": "ring_sound",
+        "label": "响铃提示音",
+        "defaultValue": true
       },
       {
         "type": "toggle",

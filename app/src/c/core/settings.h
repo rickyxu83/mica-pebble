@@ -55,7 +55,34 @@ typedef struct {
   uint8_t alarm_vibe;
   uint8_t timer_vibe;
   uint16_t flags;
+  uint8_t ring_sound;
+  uint8_t reminder_vibe;
 } MicaSettings;
+
+typedef struct {
+  uint8_t ui_lang;
+  uint8_t theme;
+  uint8_t backlight_mode;
+  uint8_t backlight_color;
+  uint16_t idle_exit_sec;
+  uint8_t quick_launch;
+  uint8_t alarm_vibe;
+  uint8_t timer_vibe;
+  uint16_t flags;
+  uint8_t ring_sound;
+} MicaSettingsV2;
+
+typedef struct {
+  uint8_t ui_lang;
+  uint8_t theme;
+  uint8_t backlight_mode;
+  uint8_t backlight_color;
+  uint16_t idle_exit_sec;
+  uint8_t quick_launch;
+  uint8_t alarm_vibe;
+  uint8_t timer_vibe;
+  uint16_t flags;
+} MicaSettingsV1;
 
 typedef struct {
   uint32_t magic;
@@ -65,11 +92,29 @@ typedef struct {
   uint32_t checksum;
 } MicaSettingsRecord;
 
+typedef struct {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t reserved;
+  MicaSettingsV1 data;
+  uint32_t checksum;
+} MicaSettingsRecordV1;
+
+typedef struct {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t reserved;
+  MicaSettingsV2 data;
+  uint32_t checksum;
+} MicaSettingsRecordV2;
+
 // Pure host-testable functions
 void settings_defaults(MicaSettings *out);
 void settings_sanitize(MicaSettings *s);
 void settings_pack_record(const MicaSettings *src, MicaSettingsRecord *rec);
 bool settings_unpack_record(const MicaSettingsRecord *rec, MicaSettings *out);
+bool settings_unpack_v1_record(const MicaSettingsRecordV1 *rec, MicaSettings *out);
+bool settings_unpack_v2_record(const MicaSettingsRecordV2 *rec, MicaSettings *out);
 uint32_t settings_rgb_for_color(MicaBacklightColor color, uint8_t intensity);
 uint32_t settings_idle_exit_delay_ms(uint16_t idle_exit_sec,
                                      bool is_home_top,

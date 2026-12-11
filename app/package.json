@@ -1,7 +1,7 @@
 {
   "name": "mica",
   "author": "Mica contributors",
-  "version": "0.4.4",
+  "version": "0.4.8",
   "keywords": [
     "pebble-app"
   ],
@@ -94,7 +94,9 @@
       "SCHED_META",
       "SCHED_RESULT",
       "HEALTH_REQ",
-      "HEALTH_DATA"
+      "HEALTH_DATA",
+      "CFG_RING_SOUND",
+      "CFG_REMINDER_VIBE"
     ],
     "resources": {
       "media": [

@@ -10,6 +10,7 @@
 #include "../core/log.h"
 #include "../core/protocol.h"
 #include "../core/settings.h"
+#include "../service/app_lifecycle.h"
 #include "../service/voice_engine.h"
 #include "radio_hud.h"
 
@@ -53,6 +54,7 @@ struct HomeWindow {
   char notice_text[48];
   char *pending_prompt;
   DictationSession *dictation;
+  bool dictation_busy;
   bool auto_start_voice;
   uint32_t next_chat_timeout_ms;
 };
@@ -215,6 +217,7 @@ static void prv_deferred_prompt_cb(void *ctx) {
   HomeWindow *hw = (HomeWindow *)ctx;
   if (!hw) return;
   hw->deferred_prompt_timer = NULL;
+  app_lifecycle_activity();
   if (hw->pending_prompt) {
     char *p = hw->pending_prompt;
     hw->pending_prompt = NULL;
@@ -247,6 +250,10 @@ static void prv_dictation_cb(DictationSession *session, DictationSessionStatus s
   (void)session;
   HomeWindow *hw = (HomeWindow *)context;
   if (!hw) return;
+  if (hw->dictation_busy) {
+    hw->dictation_busy = false;
+    app_lifecycle_busy_dec();
+  }
   if (status == DictationSessionStatusSuccess && transcription && transcription[0]) {
     prv_submit_prompt_deferred(hw, transcription);
   } else if (status != DictationSessionStatusFailureTranscriptionRejected) {
@@ -266,6 +273,11 @@ static void prv_start_system_dictation(HomeWindow *hw) {
   dictation_session_enable_confirmation(hw->dictation,
       (settings_get()->flags & MICA_CFG_FLAG_CONFIRM_TRANSCRIPTS) != 0);
   prv_idle_cancel(hw);
+  MICA_LOG_I(HOME_TAG, "start system DictationSession");
+  if (!hw->dictation_busy) {
+    hw->dictation_busy = true;
+    app_lifecycle_busy_inc();
+  }
   dictation_session_start(hw->dictation);
 }
 
@@ -544,6 +556,7 @@ static void prv_select_long(ClickRecognizerRef rec, void *ctx) {
 static void prv_back_click(ClickRecognizerRef rec, void *ctx) {
   (void)rec;
   (void)ctx;
+  app_lifecycle_activity();
   if (voice_engine_state() != VoiceStateIdle) {
     voice_engine_cancel(true);
     return;
@@ -558,6 +571,7 @@ static void prv_click_config(void *ctx) {
   window_single_click_subscribe(BUTTON_ID_SELECT, prv_select_click);
   window_long_click_subscribe(BUTTON_ID_SELECT, HOME_LONG_PRESS_PTT_MS, prv_select_long, NULL);
   window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
+  app_lifecycle_subscribe_buttons();
 }
 
 static void prv_window_appear(Window *window) {
@@ -673,6 +687,7 @@ void home_window_request_auto_voice(HomeWindow *hw, uint32_t chat_timeout_ms) {
 }
 
 void home_window_push(HomeWindow *hw) {
+  app_lifecycle_activity();
   if (hw && hw->window) {
     window_stack_push(hw->window, true);
   }
@@ -693,6 +708,10 @@ void home_window_destroy(HomeWindow *hw) {
   if (hw->pending_prompt) {
     free(hw->pending_prompt);
     hw->pending_prompt = NULL;
+  }
+  if (hw->dictation_busy) {
+    hw->dictation_busy = false;
+    app_lifecycle_busy_dec();
   }
   if (hw->dictation) {
     dictation_session_destroy(hw->dictation);

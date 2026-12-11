@@ -128,13 +128,15 @@ function parseGeminiText(rawText) {
  *   - For Whisper-family providers (Groq/OpenAI/custom) with `language=zh`, always
  *     injects `DEFAULT_ZH_SIMPLIFIED_PROMPT` (combined with user hotwords if set).
  *   - `temperature = 0` to suppress stochastic hallucination.
- *   - Provider-tiered timeout (15s Groq/OpenAI, 28s SiliconFlow/custom, 20s Gemini) + 1 retry.
+ *   - Caller-controlled timeout/retry policy (v0.4.7 pipeline: 10s, one attempt).
  */
 function transcribe(wavBytes, opts, callback) {
     var stt = config.resolveStt();
     var lang = resolveLanguage(stt);
     var prompt = resolvePrompt(stt, lang);
     var maxAttempts = (opts && opts.maxAttempts) || 2;
+    var timeoutMs = opts && typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0
+        ? opts.timeoutMs : stt.timeoutMs;
     var xhrOverride = opts && opts.XMLHttpRequest;
 
     if (stt.transport === 'gemini') {
@@ -164,7 +166,7 @@ function transcribe(wavBytes, opts, callback) {
                 'x-goog-api-key': stt.apiKey
             },
             body: gBody,
-            timeoutMs: stt.timeoutMs,
+            timeoutMs: timeoutMs,
             maxAttempts: maxAttempts,
             XMLHttpRequest: xhrOverride
         }, function(err, res) {
@@ -206,7 +208,7 @@ function transcribe(wavBytes, opts, callback) {
         url: resolveWhisperUrl(stt.baseUrl),
         headers: headers,
         body: mp.body.buffer.slice(mp.body.byteOffset, mp.body.byteOffset + mp.body.byteLength),
-        timeoutMs: stt.timeoutMs,
+        timeoutMs: timeoutMs,
         maxAttempts: maxAttempts,
         XMLHttpRequest: xhrOverride
     }, function(err, res) {

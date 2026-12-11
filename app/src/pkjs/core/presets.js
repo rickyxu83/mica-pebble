@@ -69,6 +69,12 @@ var LLM_DEFAULTS = {
 };
 
 var STT_SERVICES = {
+    system: {
+        baseUrl: '',
+        model: '',
+        transport: 'system',
+        timeoutMs: 0
+    },
     siliconflow: {
         baseUrl: 'https://api.siliconflow.cn/v1',
         model: 'FunAudioLLM/SenseVoiceSmall',

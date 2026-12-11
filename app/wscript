@@ -20,6 +20,11 @@ def build(ctx):
     for platform in ctx.env.TARGET_PLATFORMS:
         ctx.env = ctx.all_envs[platform]
         ctx.set_group(ctx.env.PLATFORM_NAME)
+        # SDK 4.44's PBL_API_EXISTS/pebble-events macros trigger GCC 14's
+        # expansion-to-defined diagnostic; Pebble app ELFs intentionally use RWX
+        # LOAD segments. Keep clean builds readable without hiding C diagnostics.
+        ctx.env.append_value('CFLAGS', ['-Wno-expansion-to-defined'])
+        ctx.env.append_value('LINKFLAGS', ['-Wl,--no-warn-rwx-segments'])
         app_elf = '{}/pebble-app.elf'.format(ctx.env.BUILD_DIR)
         ctx.pbl_build(
             source=ctx.path.ant_glob(['src/c/**/*.c']),

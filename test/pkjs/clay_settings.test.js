@@ -18,6 +18,35 @@ var raw = JSON.stringify(clayJson);
 assert.strictEqual(/TTS_|ASSISTANT_RUNTIME|QUOTA|NOMINATIM|STATIC_MAP/i.test(raw), false);
 var sections = clayJson.filter(function(n) { return n.type === 'section'; });
 assert.strictEqual(sections.length, 4, 'must have exactly 4 Clay cards');
+var ringSoundItems = [];
+clayJson.forEach(function(section) {
+    (section.items || []).forEach(function(item) {
+        if (item.id === 'ring_sound') ringSoundItems.push(item);
+    });
+});
+assert.strictEqual(ringSoundItems.length, 1);
+assert.strictEqual(ringSoundItems[0].label, '响铃提示音');
+assert.strictEqual(ringSoundItems[0].defaultValue, true);
+var systemSttItems = [];
+clayJson.forEach(function(section) {
+    (section.items || []).forEach(function(item) {
+        if (item.id === 'stt_provider') systemSttItems.push(item);
+    });
+});
+assert.strictEqual(systemSttItems.length, 1);
+assert.ok(systemSttItems[0].options.some(function(opt) {
+    return opt.value === 'system' && opt.label === '系统听写（无需密钥）';
+}));
+var watchSection = clayJson.filter(function(s) {
+    return (s.items || []).some(function(i) { return i.id === 'H_WATCH'; });
+})[0];
+var watchIds = watchSection.items.map(function(i) { return i.id; });
+assert.strictEqual(watchIds.filter(function(id) { return id === 'reminder_vibe'; }).length, 1);
+assert.strictEqual(watchIds.indexOf('alarm_vibe'), -1);
+assert.strictEqual(watchIds.indexOf('timer_vibe'), -1);
+var idleItem = watchSection.items.filter(function(i) { return i.id === 'idle_exit_sec'; })[0];
+assert.deepStrictEqual(idleItem.options.map(function(o) { return o.value; }), ['0', '30', '60', '90', '120', '180']);
+assert.strictEqual(idleItem.defaultValue, '30');
 
 // 2. Verify real @rebble/clay URL generation (tosource + template substitution + zero $$ corruption)
 global.Pebble = { platform: 'ios', getAccountToken: function() { return ''; }, getWatchToken: function() { return ''; }, addEventListener: function() {} };
@@ -40,6 +69,12 @@ var generatedUrl = realClay.generateUrl();
 assert.ok(generatedUrl.indexOf('data:text/html;charset=utf-8,') === 0, 'Clay must emit valid data URI');
 var decodedHtml = decodeURIComponent(generatedUrl.slice('data:text/html;charset=utf-8,'.length));
 assert.ok(decodedHtml.indexOf('mica-share-wav') >= 0, 'custom_config must survive tosource injection');
+assert.ok(decodedHtml.indexOf('Ringtone Sound') >= 0, 'ring sound needs an English Clay label');
+assert.ok(decodedHtml.indexOf('System Dictation (no key needed)') >= 0, 'system STT option needs English text');
+assert.ok(decodedHtml.indexOf('@media (prefers-color-scheme: dark)') >= 0, 'Clay CSS must follow system dark mode');
+assert.ok(decodedHtml.indexOf('color-scheme:dark') >= 0);
+assert.ok(decodedHtml.indexOf('.component-input input') >= 0);
+assert.ok(decodedHtml.indexOf('Reminder Vibration') >= 0);
 assert.strictEqual(decodedHtml.indexOf('$$CUSTOM_FN$$'), -1, 'template placeholder must be fully substituted');
 delete global.Pebble;
 delete global.localStorage;
@@ -133,6 +168,14 @@ assert.ok(mpHtml.indexOf('id="mica-model-list"') >= 0);
 // Live STT banner reflects groq ready with instrument pill styling
 assert.ok(mock.items.STT_STATUS_BANNER.get().indexOf('已启用手表直录') >= 0);
 assert.ok(mock.items.STT_STATUS_BANNER.get().indexOf('mica-pill-ok') >= 0);
+
+// Explicit System Dictation is a ready green state, hides API key, never says unconfigured.
+mock.items.stt_provider.set('system');
+mock.items.stt_provider.trigger('change');
+assert.ok(mock.items.STT_STATUS_BANNER.get().indexOf('已启用系统听写') >= 0);
+assert.ok(mock.items.STT_STATUS_BANNER.get().indexOf('未配置') < 0);
+assert.ok(mock.items.STT_STATUS_BANNER.get().indexOf('mica-pill-ok') >= 0);
+assert.strictEqual(mock.items.stt_api_key.visible, false);
 
 // Forensic viewer preserves all 4 export paths (play, share/save, copy base64, LAN upload)
 var fHtml = mock.items.FORENSIC_VIEWER.get();

@@ -10,6 +10,7 @@
 #include "../core/log.h"
 #include "../core/protocol.h"
 #include "../core/settings.h"
+#include "../service/app_lifecycle.h"
 #include "../service/chat_service.h"
 #include "../service/voice_engine.h"
 #include "radio_hud.h"
@@ -30,6 +31,7 @@ typedef struct {
 
   MicaChatSession *session;
   DictationSession *dictation;
+  bool dictation_busy;
   EventHandle tick_handle;
   AppTimer *scan_timer;
   AppTimer *timeout_timer;
@@ -424,6 +426,10 @@ static void prv_dictation_cb(DictationSession *s, DictationSessionStatus st, cha
   (void)s;
   ChatWin *cw = (ChatWin *)ctx;
   if (!cw) return;
+  if (cw->dictation_busy) {
+    cw->dictation_busy = false;
+    app_lifecycle_busy_dec();
+  }
   if (st == DictationSessionStatusSuccess && text && text[0]) {
     chat_session_send_prompt(cw->session, text);
   } else if (chat_session_count(cw->session) == 0 && st == DictationSessionStatusFailureTranscriptionRejected) {
@@ -443,6 +449,11 @@ static void prv_start_dictation(ChatWin *cw) {
   }
   dictation_session_enable_confirmation(cw->dictation,
       (settings_get()->flags & MICA_CFG_FLAG_CONFIRM_TRANSCRIPTS) != 0);
+  MICA_LOG_I(CHAT_WIN_TAG, "start system DictationSession");
+  if (!cw->dictation_busy) {
+    cw->dictation_busy = true;
+    app_lifecycle_busy_inc();
+  }
   dictation_session_start(cw->dictation);
 }
 
@@ -532,6 +543,7 @@ static void prv_select_long(ClickRecognizerRef rec, void *ctx) {
 
 static void prv_back_click(ClickRecognizerRef rec, void *ctx) {
   (void)rec; (void)ctx;
+  app_lifecycle_activity();
   if (voice_engine_state() != VoiceStateIdle) {
     voice_engine_cancel(true);
     return;
@@ -546,6 +558,7 @@ static void prv_clicks(void *ctx) {
   window_single_click_subscribe(BUTTON_ID_SELECT, prv_select_click);
   window_long_click_subscribe(BUTTON_ID_SELECT, 450, prv_select_long, NULL);
   window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
+  app_lifecycle_subscribe_buttons();
 }
 
 static void prv_tick(struct tm *t, TimeUnits units, void *ctx) {
@@ -623,6 +636,10 @@ static void prv_unload(Window *window) {
   if (cw->timeout_timer) app_timer_cancel(cw->timeout_timer);
   if (cw->notice_timer) app_timer_cancel(cw->notice_timer);
   if (cw->tick_handle) events_tick_timer_service_unsubscribe(cw->tick_handle);
+  if (cw->dictation_busy) {
+    cw->dictation_busy = false;
+    app_lifecycle_busy_dec();
+  }
   if (cw->dictation) dictation_session_destroy(cw->dictation);
   if (cw->session) chat_session_destroy(cw->session);
   if (cw->drawer_layer) layer_destroy(cw->drawer_layer);
@@ -634,6 +651,7 @@ static void prv_unload(Window *window) {
 }
 
 void chat_window_push(uint32_t timeout_ms, const char *initial_prompt) {
+  app_lifecycle_activity();
   ChatWin *cw = (ChatWin *)calloc(1, sizeof(ChatWin));
   if (!cw) return;
   cw->idle_timeout_ms = timeout_ms;

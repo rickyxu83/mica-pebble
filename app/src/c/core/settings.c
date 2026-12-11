@@ -20,6 +20,8 @@ void settings_defaults(MicaSettings *out) {
   out->quick_launch = MicaQuickLaunchConverseTimeout;
   out->alarm_vibe = MicaVibeStandard;
   out->timer_vibe = MicaVibeStandard;
+  out->ring_sound = 1;
+  out->reminder_vibe = MicaVibeStandard;
   out->flags = MICA_CFG_FLAG_QUIET_LISTEN | MICA_CFG_FLAG_LOCATION_ENABLED;
 }
 
@@ -41,10 +43,11 @@ void settings_sanitize(MicaSettings *s) {
   }
   switch (s->idle_exit_sec) {
     case 0:
-    case 15:
-    case 20:
     case 30:
     case 60:
+    case 90:
+    case 120:
+    case 180:
       break;
     default:
       s->idle_exit_sec = 30;
@@ -58,6 +61,10 @@ void settings_sanitize(MicaSettings *s) {
   }
   if (s->timer_vibe < MicaVibeReveille || s->timer_vibe > MicaVibeStandard) {
     s->timer_vibe = MicaVibeStandard;
+  }
+  s->ring_sound = s->ring_sound ? 1 : 0;
+  if (s->reminder_vibe < MicaVibeReveille || s->reminder_vibe > MicaVibeStandard) {
+    s->reminder_vibe = MicaVibeStandard;
   }
   s->flags &= (MICA_CFG_FLAG_STT_READY |
                MICA_CFG_FLAG_QUIET_LISTEN |
@@ -90,6 +97,53 @@ bool settings_unpack_record(const MicaSettingsRecord *rec, MicaSettings *out) {
     return false;
   }
   *out = rec->data;
+  settings_sanitize(out);
+  return true;
+}
+
+bool settings_unpack_v1_record(const MicaSettingsRecordV1 *rec, MicaSettings *out) {
+  if (!rec || !out || rec->magic != MICA_PERSIST_MAGIC ||
+      rec->version != MICA_SETTINGS_V1_VER) {
+    return false;
+  }
+  uint32_t expected = mica_fnv1a_32(&rec->data, (uint32_t)sizeof(rec->data));
+  if (rec->checksum != expected) return false;
+  settings_defaults(out);
+  out->ui_lang = rec->data.ui_lang;
+  out->theme = rec->data.theme;
+  out->backlight_mode = rec->data.backlight_mode;
+  out->backlight_color = rec->data.backlight_color;
+  out->idle_exit_sec = rec->data.idle_exit_sec;
+  out->quick_launch = rec->data.quick_launch;
+  out->alarm_vibe = rec->data.alarm_vibe;
+  out->timer_vibe = rec->data.timer_vibe;
+  out->flags = rec->data.flags;
+  // v1 has no ring_sound/reminder_vibe fields: preserve old values, default sound
+  // on, and use the existing alarm vibration for the merged reminder setting.
+  out->reminder_vibe = out->alarm_vibe;
+  settings_sanitize(out);
+  return true;
+}
+
+bool settings_unpack_v2_record(const MicaSettingsRecordV2 *rec, MicaSettings *out) {
+  if (!rec || !out || rec->magic != MICA_PERSIST_MAGIC ||
+      rec->version != MICA_SETTINGS_V2_VER) {
+    return false;
+  }
+  uint32_t expected = mica_fnv1a_32(&rec->data, (uint32_t)sizeof(rec->data));
+  if (rec->checksum != expected) return false;
+  settings_defaults(out);
+  out->ui_lang = rec->data.ui_lang;
+  out->theme = rec->data.theme;
+  out->backlight_mode = rec->data.backlight_mode;
+  out->backlight_color = rec->data.backlight_color;
+  out->idle_exit_sec = rec->data.idle_exit_sec;
+  out->quick_launch = rec->data.quick_launch;
+  out->alarm_vibe = rec->data.alarm_vibe;
+  out->timer_vibe = rec->data.timer_vibe;
+  out->flags = rec->data.flags;
+  out->ring_sound = rec->data.ring_sound;
+  out->reminder_vibe = rec->data.alarm_vibe;
   settings_sanitize(out);
   return true;
 }
@@ -208,8 +262,17 @@ static void prv_on_inbox(DictionaryIterator *iter, void *context) {
   if (bus_read_u32(iter, MESSAGE_KEY_CFG_BACKLIGHT_COLOR, &u)) { next.backlight_color = (uint8_t)u; any_cfg = true; }
   if (bus_read_u32(iter, MESSAGE_KEY_CFG_IDLE_EXIT_SEC, &u)) { next.idle_exit_sec = (uint16_t)u; any_cfg = true; }
   if (bus_read_u32(iter, MESSAGE_KEY_CFG_QUICK_LAUNCH, &u)) { next.quick_launch = (uint8_t)u; any_cfg = true; }
-  if (bus_read_u32(iter, MESSAGE_KEY_CFG_ALARM_VIBE, &u)) { next.alarm_vibe = (uint8_t)u; any_cfg = true; }
+  if (bus_read_u32(iter, MESSAGE_KEY_CFG_ALARM_VIBE, &u)) {
+    next.alarm_vibe = (uint8_t)u;
+    next.reminder_vibe = (uint8_t)u; // Legacy phone sync migrates alarm value.
+    any_cfg = true;
+  }
   if (bus_read_u32(iter, MESSAGE_KEY_CFG_TIMER_VIBE, &u)) { next.timer_vibe = (uint8_t)u; any_cfg = true; }
+  if (bus_read_u32(iter, MESSAGE_KEY_CFG_REMINDER_VIBE, &u)) {
+    next.reminder_vibe = (uint8_t)u;
+    any_cfg = true;
+  }
+  if (bus_read_u32(iter, MESSAGE_KEY_CFG_RING_SOUND, &u)) { next.ring_sound = (uint8_t)u; any_cfg = true; }
   if (bus_read_u32(iter, MESSAGE_KEY_CFG_FLAGS, &u)) { next.flags = (uint16_t)u; any_cfg = true; }
 
   if (!any_cfg) {
@@ -247,11 +310,32 @@ void settings_init(void) {
   settings_defaults(&s_cfg);
 
   MicaSettingsRecord rec;
-  if (persist_exists(MICA_PERSIST_KEY_SETTINGS) &&
-      persist_read_data(MICA_PERSIST_KEY_SETTINGS, &rec, sizeof(rec)) == (int)sizeof(rec)) {
-    if (!settings_unpack_record(&rec, &s_cfg)) {
+  bool loaded = false;
+  bool loaded_old = false;
+  if (persist_exists(MICA_PERSIST_KEY_SETTINGS)) {
+    if (persist_read_data(MICA_PERSIST_KEY_SETTINGS, &rec, sizeof(rec)) == (int)sizeof(rec)) {
+      loaded = settings_unpack_record(&rec, &s_cfg);
+    }
+    if (!loaded) {
+      MicaSettingsRecordV2 old_v2;
+      if (persist_read_data(MICA_PERSIST_KEY_SETTINGS, &old_v2, sizeof(old_v2)) == (int)sizeof(old_v2)) {
+        loaded = settings_unpack_v2_record(&old_v2, &s_cfg);
+        loaded_old = loaded;
+      }
+    }
+    if (!loaded) {
+      MicaSettingsRecordV1 old_rec;
+      if (persist_read_data(MICA_PERSIST_KEY_SETTINGS, &old_rec, sizeof(old_rec)) == (int)sizeof(old_rec)) {
+        loaded = settings_unpack_v1_record(&old_rec, &s_cfg);
+        loaded_old = loaded;
+      }
+    }
+    if (!loaded) {
       MICA_LOG_W(CFG_TAG, "settings record corrupt; restoring defaults");
       settings_defaults(&s_cfg);
+      prv_save();
+    } else if (loaded_old) {
+      MICA_LOG_I(CFG_TAG, "migrated legacy settings -> v3; reminder_vibe=alarm");
       prv_save();
     }
   } else {

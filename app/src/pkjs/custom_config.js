@@ -34,8 +34,8 @@ module.exports = function() {
         theme_color: 'Theme Accent',
         idle_exit_sec: 'Standby Auto-Exit',
         quick_launch: 'Quick Launch',
-        alarm_vibe: 'Alarm Vibration',
-        timer_vibe: 'Timer Vibration',
+        reminder_vibe: 'Reminder Vibration',
+        ring_sound: 'Ringtone Sound',
         quiet_listen: 'Quiet Time While Listening',
         confirm_transcripts: 'Confirm System Dictation',
         show_tools: 'Expand Memory, Forensics & Logs',
@@ -133,7 +133,28 @@ module.exports = function() {
             'font-size:12px !important;font-weight:500 !important;text-transform:none !important;' +
             'letter-spacing:0 !important;cursor:pointer;height:auto !important;' +
             'line-height:1.35 !important;word-break:break-all;}' +
-            '.mica-model-opt.is-selected{background:#18181b !important;color:#ffffff !important;border-color:#18181b !important;}';
+            '.mica-model-opt.is-selected{background:#18181b !important;color:#ffffff !important;border-color:#18181b !important;}' +
+            '@media (prefers-color-scheme: dark){' +
+            'html{color-scheme:dark;background:#111315 !important;color:#e5e7eb !important;}' +
+            'body{background:#111315 !important;color:#e5e7eb !important;}' +
+            '.section{background:#1b1e22 !important;border-color:#343a40 !important;box-shadow:none !important;}' +
+            '.section .component,.section .item,.section .component label,.section .component-heading{border-color:#343a40 !important;}' +
+            'form > .component-heading h1,form > .component-heading header,.section .component-heading h1,.section .component-heading h2,.section .component-heading header{color:#f3f4f6 !important;border-left-color:#9ca3af !important;}' +
+            '.section .label,.component-select .label,.component-input .label,.component-toggle .label,.component-select .value{color:#e5e7eb !important;}' +
+            '.component-select .value:after{border-top-color:#d1d5db !important;}' +
+            '.component-input input,.component-input textarea,.component-select select,textarea,select,input{color:#f3f4f6 !important;background:#25292e !important;border-color:#4b5563 !important;}' +
+            '::placeholder{color:#9ca3af !important;}' +
+            '.component-text,.mica-meta,.mica-model-status{color:#aab2bc !important;}' +
+            '.mica-card-box,.mica-model-panel{background:#181b1f !important;border-color:#3b424a !important;color:#e5e7eb !important;}' +
+            '.mica-card-box strong{color:#f3f4f6 !important;}' +
+            '.mica-pill-idle{background:#25292e !important;color:#d1d5db !important;border-color:#4b5563 !important;}' +
+            '.mica-pill-ok{background:#123626 !important;color:#86efac !important;border-color:#166534 !important;}' +
+            '.mica-btn,.mica-model-btn,.mica-model-opt{background:#25292e !important;color:#e5e7eb !important;border-color:#4b5563 !important;}' +
+            '.mica-btn-subtle{background:#25292e !important;color:#e5e7eb !important;border-color:#4b5563 !important;}' +
+            '.component-submit button,.component-submit input[type="submit"],.mica-btn-primary,.mica-model-opt.is-selected{background:#d1d5db !important;color:#111827 !important;border-color:#d1d5db !important;}' +
+            '.component-toggle input:checked + .graphic .slide{background:#d1d5db !important;}' +
+            '.mica-model-search{background:#25292e !important;color:#f3f4f6 !important;border-color:#4b5563 !important;}' +
+            '}';
         var st = document.createElement('style');
         st.id = 'mica-clay-theme';
         st.textContent = css;
@@ -539,6 +560,7 @@ module.exports = function() {
 
         var sttProv = String(getVal('stt_provider', 'siliconflow'));
         var showTools = !!getVal('show_tools', false);
+        setVis('stt_api_key', sttProv !== 'system');
         setVis('stt_base_url', sttProv === 'custom' || showTools);
         setVis('stt_model', sttProv === 'custom' || showTools);
 
@@ -567,11 +589,14 @@ module.exports = function() {
             ready = sttKey.length > 0;
         }
         var zh = isZh();
-        var badge = ready
-            ? (zh ? '已启用手表直录 STT · ' + sttProv : 'Watch Mic STT Ready · ' + sttProv)
-            : (zh ? '未配置 STT · 将自动使用系统听写' : 'STT unconfigured · System Dictation');
-        var dotColor = ready ? '#16a34a' : '#9ca3af';
-        var pillClass = ready ? 'mica-pill mica-pill-ok' : 'mica-pill mica-pill-idle';
+        var systemDictation = sttProv === 'system';
+        var badge = systemDictation
+            ? (zh ? '已启用系统听写' : 'System Dictation enabled')
+            : ready
+                ? (zh ? '已启用手表直录 STT · ' + sttProv : 'Watch Mic STT Ready · ' + sttProv)
+                : (zh ? '未配置 STT · 将自动使用系统听写' : 'STT unconfigured · System Dictation');
+        var dotColor = (ready || systemDictation) ? '#16a34a' : '#9ca3af';
+        var pillClass = (ready || systemDictation) ? 'mica-pill mica-pill-ok' : 'mica-pill mica-pill-idle';
         setHtml(banner, '<div class="' + pillClass + '"><span class="mica-dot" style="background:' + dotColor + ';"></span><span>' + esc(badge) + '</span></div>');
     }
 
@@ -596,6 +621,16 @@ module.exports = function() {
             if (it && it.$element && it.$element[0]) {
                 var lbl = it.$element[0].querySelector('.label, header, h1, h2');
                 if (lbl) lbl.textContent = EN_LABELS[ids[i]];
+            }
+        }
+        var sttItem = clayConfig.getItemById('stt_provider');
+        if (sttItem && sttItem.$element && sttItem.$element[0] &&
+            typeof sttItem.$element[0].querySelectorAll === 'function') {
+            var opts = sttItem.$element[0].querySelectorAll('option');
+            for (var oi = 0; oi < opts.length; oi++) {
+                if (opts[oi].value === 'system') {
+                    opts[oi].textContent = 'System Dictation (no key needed)';
+                }
             }
         }
     }

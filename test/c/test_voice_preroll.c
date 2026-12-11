@@ -158,11 +158,15 @@ void mic_capture_stop(void) {
   s_mic_stop_count++;
 }
 
+// Lifecycle hooks are outside this focused voice test harness.
+void app_lifecycle_activity(void) {}
+
 // Settings stubs
 static MicaSettings s_settings;
 const MicaSettings *settings_get(void) { return &s_settings; }
 bool settings_is_zh(void) { return true; }
-bool settings_is_stt_ready(void) { return true; }
+static bool s_stt_ready = true;
+bool settings_is_stt_ready(void) { return s_stt_ready; }
 bool settings_is_quiet_listen(void) { return false; }
 bool settings_use_ulaw_codec(void) { return false; } // ADPCM 8 kHz
 bool settings_is_config_open(void) { return false; }
@@ -394,6 +398,12 @@ static uint64_t s_state_ts[32];
 static int s_state_log_count = 0;
 static int s_preroll_meter_updates = 0;
 static uint8_t s_preroll_max_env = 0;
+static int s_fallback_count = 0;
+
+static void obs_fallback_cb(void *ctx) {
+  (void)ctx;
+  s_fallback_count++;
+}
 
 static void obs_state_cb(MicaVoiceState state, void *ctx) {
   (void)ctx;
@@ -429,6 +439,8 @@ static void reset_sim(void) {
   s_state_log_count = 0;
   s_preroll_meter_updates = 0;
   s_preroll_max_env = 0;
+  s_fallback_count = 0;
+  s_stt_ready = true;
 
   voice_engine_init();
   MicaVoiceObserver obs = {
@@ -436,7 +448,7 @@ static void reset_sim(void) {
     .on_meter_updated = obs_meter_cb,
     .on_transcript = NULL,
     .on_notice = NULL,
-    .on_fallback_dictation = NULL,
+    .on_fallback_dictation = obs_fallback_cb,
   };
   voice_engine_set_observer(&obs, NULL);
 }
@@ -692,7 +704,21 @@ static void test_pool_slots_constant_across_rounds(void) {
   assert((s_voice_end_packed >> 16) == 0U);
 }
 
+static void test_system_dictation_fallback_avoids_mic_and_cloud_stream(void) {
+  reset_sim();
+  s_stt_ready = false; // provider=system maps to STT_READY=0 in PKJS config
+  const uint64_t t0 = s_now_ms;
+  assert(voice_engine_start(false) == true);
+  assert(voice_engine_state() == VoiceStateProbing);
+  sim_advance_to(t0 + 1300);
+  assert(voice_engine_state() == VoiceStateIdle);
+  assert(s_fallback_count == 1);
+  assert(s_mic_start_count == 0);
+  assert(s_voice_start_count == 0);
+}
+
 int main(void) {
+  test_system_dictation_fallback_avoids_mic_and_cloud_stream();
   test_vibe_before_mic_and_preroll_wav_head();
   test_early_finish_during_preroll();
   test_max_duration_includes_preroll_and_cancel_during_settle();

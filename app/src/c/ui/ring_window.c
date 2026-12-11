@@ -5,13 +5,17 @@
 #include <stdlib.h>
 
 #include "../core/fonts.h"
+#include "../core/log.h"
 #include "../core/protocol.h"
 #include "../core/settings.h"
+#include "../service/app_lifecycle.h"
+#include "../service/ring_sound.h"
 #include "../service/vibe_player.h"
 
 #define RING_MAX_MS    600000U // 10 min auto-stop
 #define RING_VIBE_MS   2500U
 #define RING_FLASH_MS  600U
+#define RING_TAG       "RING"
 
 typedef struct {
   Window *window;
@@ -27,10 +31,13 @@ typedef struct {
 static void prv_vibe_cb(void *ctx) {
   RingWin *rw = (RingWin *)ctx;
   if (!rw) return;
-  MicaVibePattern pat = (rw->item.kind == MICA_SCHED_KIND_TIMER)
-      ? (MicaVibePattern)settings_get()->timer_vibe
-      : (MicaVibePattern)settings_get()->alarm_vibe;
+  MicaVibePattern pat = (MicaVibePattern)settings_get()->reminder_vibe;
+  if (!rw->vibe_timer) {
+    MICA_LOG_I(RING_TAG, "ring kind=%u vibe_pattern=%u repeat_ms=%u",
+        (unsigned)rw->item.kind, (unsigned)pat, (unsigned)RING_VIBE_MS);
+  }
   vibe_play_pattern(pat);
+  ring_sound_play(settings_get()->ring_sound != 0);
   rw->vibe_timer = app_timer_register(RING_VIBE_MS, prv_vibe_cb, rw);
 }
 
@@ -108,6 +115,7 @@ static void prv_snooze_click(ClickRecognizerRef rec, void *ctx) {
   (void)rec;
   RingWin *rw = (RingWin *)ctx;
   if (!rw) return;
+  app_lifecycle_activity();
   time_t delay = (rw->item.kind == MICA_SCHED_KIND_TIMER) ? 60 : 600;
   schedule_add(rw->item.kind, time(NULL) + delay, 0, rw->item.title, NULL);
   vibes_short_pulse();
@@ -116,6 +124,7 @@ static void prv_snooze_click(ClickRecognizerRef rec, void *ctx) {
 
 static void prv_dismiss_click(ClickRecognizerRef rec, void *ctx) {
   (void)rec; (void)ctx;
+  app_lifecycle_activity();
   window_stack_pop(true);
 }
 
@@ -125,6 +134,7 @@ static void prv_clicks(void *ctx) {
   window_single_click_subscribe(BUTTON_ID_DOWN, prv_dismiss_click);
   window_single_click_subscribe(BUTTON_ID_SELECT, prv_dismiss_click);
   window_single_click_subscribe(BUTTON_ID_BACK, prv_dismiss_click);
+  app_lifecycle_subscribe_buttons();
 }
 
 static void prv_load(Window *window) {
@@ -134,6 +144,7 @@ static void prv_load(Window *window) {
   layer_set_update_proc(rw->layer, prv_draw);
   layer_add_child(root, rw->layer);
   window_set_click_config_provider_with_context(window, prv_clicks, rw);
+  app_lifecycle_busy_inc();
 
   prv_vibe_cb(rw);
   rw->flash_timer = app_timer_register(RING_FLASH_MS, prv_flash_cb, rw);
@@ -143,7 +154,9 @@ static void prv_load(Window *window) {
 static void prv_unload(Window *window) {
   RingWin *rw = (RingWin *)window_get_user_data(window);
   if (!rw) return;
+  app_lifecycle_busy_dec();
   vibe_stop();
+  ring_sound_stop();
   settings_apply_backlight(false);
   if (rw->vibe_timer) app_timer_cancel(rw->vibe_timer);
   if (rw->flash_timer) app_timer_cancel(rw->flash_timer);
@@ -155,6 +168,7 @@ static void prv_unload(Window *window) {
 
 void ring_window_push(const MicaScheduleItem *item) {
   if (!item) return;
+  app_lifecycle_activity();
   RingWin *rw = (RingWin *)calloc(1, sizeof(RingWin));
   if (!rw) return;
   rw->item = *item;

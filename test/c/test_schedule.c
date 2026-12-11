@@ -54,6 +54,20 @@ static void test_pack_unpack_and_sort(void) {
   assert(cnt == 3 && next_id == 4);
   assert(strcmp(out[1].title, "Mid") == 0);
 
+  // Every persist chunk fits the SDK's 256-byte key limit and the whole-record
+  // checksum rejects torn/mixed writes.
+  assert(sizeof(MicaScheduleChunk) <= 256);
+  MicaScheduleChunk chunks[MICA_SCHED_CHUNK_COUNT];
+  for (uint8_t c = 0; c < MICA_SCHED_CHUNK_COUNT; ++c) {
+    schedule_pack_chunk(&rec, c, &chunks[c]);
+  }
+  MicaScheduleRecord chunked;
+  assert(schedule_unpack_chunks(chunks, &chunked));
+  assert(chunked.count == 3 && chunked.next_id == 4);
+  assert(chunked.checksum == rec.checksum);
+  chunks[0].items[0].id = 99;
+  assert(!schedule_unpack_chunks(chunks, &chunked));
+
   // Tamper checksum
   rec.items[0].target_time = 9999;
   assert(!schedule_unpack_record(&rec, out, &cnt, &next_id));

@@ -30,8 +30,8 @@ var DEFAULTS = {
     theme_color: '1',
     idle_exit_sec: '30',
     quick_launch: '1',
-    alarm_vibe: '5',
-    timer_vibe: '5',
+    reminder_vibe: '5',
+    ring_sound: true,
     confirm_transcripts: false,
     quiet_listen: true,
     location_enabled: true,
@@ -72,6 +72,12 @@ function getAll() {
             ? saved[k]
             : DEFAULTS[k];
     }
+    // v0.4.8 merges alarm/timer vibration. Read the old alarm key as the
+    // initial value; update() writes the merged key and removes both old keys.
+    if (!Object.prototype.hasOwnProperty.call(saved, 'reminder_vibe') &&
+        Object.prototype.hasOwnProperty.call(saved, 'alarm_vibe')) {
+        merged.reminder_vibe = saved.alarm_vibe;
+    }
     return merged;
 }
 
@@ -84,11 +90,13 @@ function get(key, fallback) {
 }
 
 function update(patch) {
-    var current = store.getJson(CLAY_KEY, {});
+    var current = getAll();
     var keys = Object.keys(patch || {});
     for (var i = 0; i < keys.length; i++) {
         current[keys[i]] = patch[keys[i]];
     }
+    delete current.alarm_vibe;
+    delete current.timer_vibe;
     store.setJson(CLAY_KEY, current);
     return getAll();
 }
@@ -132,6 +140,18 @@ function resolveLlm() {
 function resolveStt() {
     var c = getAll();
     var provider = trimStr(c.stt_provider).toLowerCase() || 'siliconflow';
+    if (provider === 'system') {
+        return {
+            provider: 'system',
+            transport: 'system',
+            baseUrl: '',
+            model: '',
+            apiKey: '',
+            language: trimStr(c.stt_language).toLowerCase() || 'ui',
+            prompt: trimStr(c.stt_prompt).substring(0, 300),
+            timeoutMs: 0
+        };
+    }
     var preset = presets.getSttService(provider);
     var baseUrl = provider === 'custom' ? trimStr(c.stt_base_url) : (trimStr(c.stt_base_url) || preset.baseUrl);
     var model = trimStr(c.stt_model) || preset.model;
@@ -151,7 +171,16 @@ function resolveStt() {
     };
 }
 
+function isSystemDictation() {
+    return trimStr(getAll().stt_provider).toLowerCase() === 'system';
+}
+
 function isSttReady() {
+    if (isSystemDictation()) {
+        // Explicit system choice follows the same DictationSession fallback as an
+        // unconfigured cloud provider, even if stale key/URL fields are populated.
+        return false;
+    }
     var stt = resolveStt();
     if (!stt.baseUrl) {
         return false;
@@ -178,8 +207,8 @@ function buildWatchSyncPayload(applyPreview) {
         CFG_BACKLIGHT_COLOR: asInt(c.backlight_color, 3),
         CFG_IDLE_EXIT_SEC: asInt(c.idle_exit_sec, 30),
         CFG_QUICK_LAUNCH: asInt(c.quick_launch, 1),
-        CFG_ALARM_VIBE: asInt(c.alarm_vibe, 5),
-        CFG_TIMER_VIBE: asInt(c.timer_vibe, 5),
+        CFG_REMINDER_VIBE: asInt(c.reminder_vibe, 5),
+        CFG_RING_SOUND: asBool(c.ring_sound, true) ? 1 : 0,
         CFG_FLAGS: flags
     };
     if (applyPreview) {
@@ -194,5 +223,6 @@ exports.get = get;
 exports.update = update;
 exports.resolveLlm = resolveLlm;
 exports.resolveStt = resolveStt;
+exports.isSystemDictation = isSystemDictation;
 exports.isSttReady = isSttReady;
 exports.buildWatchSyncPayload = buildWatchSyncPayload;

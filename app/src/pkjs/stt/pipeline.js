@@ -11,9 +11,11 @@ var client = require('./client');
 var t2s = require('./t2s');
 
 var TAIL_GRACE_MS = 400;
+var STT_RESULT_TIMEOUT_MS = 10000;
 
 var s_active = null;      // { round, codec, asm, endPending, expectedChunks, watchDropped, graceTimer }
 var s_activeReq = null;
+var s_resultTimer = null;
 var s_generation = 0;
 
 function clearGrace() {
@@ -25,10 +27,36 @@ function clearGrace() {
 
 function abortActiveUpload() {
     s_generation++;
+    if (s_resultTimer) {
+        clearTimeout(s_resultTimer);
+        s_resultTimer = null;
+    }
     if (s_activeReq && typeof s_activeReq.abort === 'function') {
         s_activeReq.abort();
     }
     s_activeReq = null;
+}
+
+function timeoutUpload(ctx, gen) {
+    if (gen !== s_generation) return;
+    // Invalidate the callback generation BEFORE aborting: a late XHR/onload must
+    // not execute a transcript after the watch has already returned to idle.
+    s_generation++;
+    if (s_resultTimer) {
+        clearTimeout(s_resultTimer);
+        s_resultTimer = null;
+    }
+    if (s_activeReq && typeof s_activeReq.abort === 'function') {
+        s_activeReq.abort();
+    }
+    s_activeReq = null;
+    forensic.updateLatestResult(ctx.round, {
+        provider: ctx.provider,
+        model: ctx.model,
+        error: 'timeout'
+    });
+    diagnostics.record('stt_timeout', 'r=' + ctx.round + ' ms=' + ctx.resultTimeoutMs);
+    sendError(ctx.round, '识别超时 · 请重试', 'STT TIMEOUT · RETRY');
 }
 
 function sendError(roundId, zhMsg, enMsg) {
@@ -63,16 +91,33 @@ function finalizeNow(opts) {
     }
 
     var gen = ++s_generation;
+    ctx.provider = config.resolveStt().provider;
+    ctx.model = config.resolveStt().model;
+    var resultTimeoutMs = opts && typeof opts.resultTimeoutMs === 'number'
+        ? opts.resultTimeoutMs : STT_RESULT_TIMEOUT_MS;
+    ctx.resultTimeoutMs = resultTimeoutMs;
     diagnostics.record('stt_upload', 'r=' + ctx.round + ' wav=' + result.wavBytes.length + 'B ms=' + result.meta.wavMs);
+    s_resultTimer = setTimeout(function() {
+        timeoutUpload(ctx, gen);
+    }, resultTimeoutMs);
     s_activeReq = client.transcribe(result.wavBytes, {
-        maxAttempts: 2,
+        maxAttempts: 1,
+        timeoutMs: resultTimeoutMs,
         XMLHttpRequest: opts && opts.XMLHttpRequest
     }, function(err, text, info) {
         if (gen !== s_generation) {
             return;
         }
+        if (s_resultTimer) {
+            clearTimeout(s_resultTimer);
+            s_resultTimer = null;
+        }
         s_activeReq = null;
         if (err) {
+            if (err.kind === 'timeout') {
+                timeoutUpload(ctx, gen);
+                return;
+            }
             forensic.updateLatestResult(ctx.round, {
                 provider: info.provider,
                 model: info.model,
@@ -176,3 +221,4 @@ function _resetForTest() {
 
 exports.handleMessage = handleMessage;
 exports._resetForTest = _resetForTest;
+exports.STT_RESULT_TIMEOUT_MS = STT_RESULT_TIMEOUT_MS;

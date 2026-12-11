@@ -7,6 +7,7 @@
 #include "../core/bus.h"
 #include "../core/fonts.h"
 #include "../core/settings.h"
+#include "../service/app_lifecycle.h"
 
 #define MENU_HDR_H 28
 
@@ -23,9 +24,12 @@ typedef struct {
   Layer *layer;
   MicaBusHandle bus_handle;
   AppTimer *timeout_timer;
+  bool busy;
   char title[32];
   char body[256];
 } InfoWin;
+
+static void prv_info_clicks(void *ctx);
 
 static void prv_info_draw(Layer *layer, GContext *ctx) {
   Window *w = layer_get_window(layer);
@@ -53,6 +57,10 @@ static void prv_info_draw(Layer *layer, GContext *ctx) {
 static void prv_info_unload(Window *window) {
   InfoWin *iw = (InfoWin *)window_get_user_data(window);
   if (!iw) return;
+  if (iw->busy) {
+    iw->busy = false;
+    app_lifecycle_busy_dec();
+  }
   if (iw->timeout_timer) app_timer_cancel(iw->timeout_timer);
   if (iw->bus_handle != MICA_BUS_INVALID_HANDLE) bus_unregister_inbox(iw->bus_handle);
   if (iw->layer) layer_destroy(iw->layer);
@@ -61,6 +69,7 @@ static void prv_info_unload(Window *window) {
 }
 
 static InfoWin *prv_push_info(const char *title, const char *body) {
+  app_lifecycle_activity();
   InfoWin *iw = (InfoWin *)calloc(1, sizeof(InfoWin));
   if (!iw) return NULL;
   iw->bus_handle = MICA_BUS_INVALID_HANDLE;
@@ -69,6 +78,7 @@ static InfoWin *prv_push_info(const char *title, const char *body) {
   iw->window = window_create();
   window_set_user_data(iw->window, iw);
   window_set_window_handlers(iw->window, (WindowHandlers) { .unload = prv_info_unload });
+  window_set_click_config_provider_with_context(iw->window, prv_info_clicks, iw);
   Layer *root = window_get_root_layer(iw->window);
   iw->layer = layer_create(layer_get_bounds(root));
   layer_set_update_proc(iw->layer, prv_info_draw);
@@ -81,6 +91,10 @@ static void prv_ping_timeout(void *ctx) {
   InfoWin *iw = (InfoWin *)ctx;
   if (!iw) return;
   iw->timeout_timer = NULL;
+  if (iw->busy) {
+    iw->busy = false;
+    app_lifecycle_busy_dec();
+  }
   snprintf(iw->body, sizeof(iw->body), "%s",
       settings_is_zh() ? "自检超时（12秒）\n请检查手机连接与网络" : "Self-test timeout (12s)");
   layer_mark_dirty(iw->layer);
@@ -95,6 +109,10 @@ static void prv_ping_inbox(DictionaryIterator *iter, void *ctx) {
       app_timer_cancel(iw->timeout_timer);
       iw->timeout_timer = NULL;
     }
+    if (iw->busy) {
+      iw->busy = false;
+      app_lifecycle_busy_dec();
+    }
     snprintf(iw->body, sizeof(iw->body), "%s", res);
     layer_mark_dirty(iw->layer);
   }
@@ -105,6 +123,8 @@ static void prv_open_self_test(void) {
   InfoWin *iw = prv_push_info(zh ? "连接自检" : "SELF TEST",
       zh ? "正在检测手机、LLM 与 STT 连接…" : "Testing phone, LLM & STT...");
   if (!iw) return;
+  iw->busy = true;
+  app_lifecycle_busy_inc();
   iw->bus_handle = bus_register_inbox(prv_ping_inbox, iw);
   iw->timeout_timer = app_timer_register(12000, prv_ping_timeout, iw);
   bus_send_u8(MESSAGE_KEY_SYS_PING_REQ, 1);
@@ -118,7 +138,7 @@ static void prv_open_device_status(void) {
   char buf[220];
   if (zh) {
     snprintf(buf, sizeof(buf),
-        "版本: Mica v0.4.0\n蓝牙: %s\n电量: %u%%\nSTT: %s\n编码: %s\n空闲堆: %lu B",
+        "版本: Mica v0.4.8\n蓝牙: %s\n电量: %u%%\nSTT: %s\n编码: %s\n空闲堆: %lu B",
         bt ? "已连接" : "未连接",
         (unsigned)bat.charge_percent,
         settings_is_stt_ready() ? "手表直录" : "系统听写",
@@ -126,7 +146,7 @@ static void prv_open_device_status(void) {
         (unsigned long)free_heap);
   } else {
     snprintf(buf, sizeof(buf),
-        "Ver: Mica v0.4.0\nBT: %s\nBat: %u%%\nSTT: %s\nCodec: %s\nHeap: %lu B",
+        "Ver: Mica v0.4.8\nBT: %s\nBat: %u%%\nSTT: %s\nCodec: %s\nHeap: %lu B",
         bt ? "Connected" : "Offline",
         (unsigned)bat.charge_percent,
         settings_is_stt_ready() ? "Watch Mic" : "Dictation",
@@ -139,8 +159,8 @@ static void prv_open_device_status(void) {
 static void prv_open_about(void) {
   bool zh = settings_is_zh();
   prv_push_info(zh ? "关于 Mica" : "ABOUT MICA",
-      zh ? "Mica v0.4.0 (Emery)\n纯原创语音助手\n支持多 AI / 抗混叠 STT\n离线闹钟·计时·提醒"
-         : "Mica v0.4.0 (Emery)\nClean-slate voice assistant\nMulti-LLM & Anti-aliased STT\nOffline Alarms/Timers/Reminders");
+      zh ? "Mica v0.4.8 (Emery)\n纯原创语音助手\n支持多 AI / 抗混叠 STT\n离线闹钟·计时·提醒"
+         : "Mica v0.4.8 (Emery)\nClean-slate voice assistant\nMulti-LLM & Anti-aliased STT\nOffline Alarms/Timers/Reminders");
 }
 
 static void prv_hdr_draw(Layer *layer, GContext *ctx) {
@@ -206,6 +226,25 @@ static void prv_select(MenuLayer *ml, MenuIndex *idx, void *ctx) {
   }
 }
 
+static void prv_back_click(ClickRecognizerRef rec, void *ctx) {
+  (void)rec; (void)ctx;
+  app_lifecycle_activity();
+  window_stack_pop(true);
+}
+
+static void prv_info_clicks(void *ctx) {
+  (void)ctx;
+  app_lifecycle_subscribe_buttons();
+  window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
+}
+
+static void prv_menu_clicks(void *ctx) {
+  MenuWin *mw = (MenuWin *)ctx;
+  app_lifecycle_subscribe_buttons();
+  window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
+  menu_layer_set_click_config_onto_window(mw->menu_layer, mw->window);
+}
+
 static void prv_load(Window *window) {
   MenuWin *mw = (MenuWin *)window_get_user_data(window);
   Layer *root = window_get_root_layer(window);
@@ -222,7 +261,7 @@ static void prv_load(Window *window) {
     .draw_row = prv_draw_row,
     .select_click = prv_select,
   });
-  menu_layer_set_click_config_onto_window(mw->menu_layer, window);
+  window_set_click_config_provider_with_context(mw->window, prv_menu_clicks, mw);
   layer_add_child(root, menu_layer_get_layer(mw->menu_layer));
 }
 
@@ -236,6 +275,7 @@ static void prv_unload(Window *window) {
 }
 
 void menu_window_push(MicaMenuBriefHandler on_brief) {
+  app_lifecycle_activity();
   MenuWin *mw = (MenuWin *)calloc(1, sizeof(MenuWin));
   if (!mw) return;
   mw->on_brief = on_brief;

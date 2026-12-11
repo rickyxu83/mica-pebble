@@ -9,6 +9,7 @@
 #include "../core/log.h"
 #include "../core/protocol.h"
 #include "../core/settings.h"
+#include "app_lifecycle.h"
 
 #define VOICE_TAG "VOICE"
 
@@ -75,6 +76,7 @@ static void prv_release_quiet(void) {
 
 static void prv_notify_state(MicaVoiceState next) {
   s_state = next;
+  app_lifecycle_activity();
   if (s_obs.on_state_changed) {
     s_obs.on_state_changed(s_state, s_obs_ctx);
   }
@@ -360,6 +362,8 @@ static void prv_on_inbox(DictionaryIterator *iter, void *context) {
 
   char err_buf[64];
   if (bus_read_str(iter, MESSAGE_KEY_VOICE_ERROR, err_buf, sizeof(err_buf))) {
+    MICA_LOG_W(VOICE_TAG, "STT error round=%lu msg=%s",
+        (unsigned long)s_active_round, err_buf);
     voice_engine_cancel(false);
     settings_apply_backlight(true);
     if (err_buf[0] != '\0' && s_obs.on_notice) {

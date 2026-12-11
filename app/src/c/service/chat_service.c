@@ -8,6 +8,7 @@
 #include "../core/bus.h"
 #include "../core/log.h"
 #include "../core/protocol.h"
+#include "../service/app_lifecycle.h"
 #include "../service/vibe_player.h"
 
 #define CHAT_TAG "CHAT"
@@ -88,6 +89,15 @@ static void prv_append_assistant(MicaChatSession *s, const char *chunk) {
 
 static void prv_try_tx(MicaChatSession *s);
 
+static void prv_set_busy(MicaChatSession *s, bool busy) {
+  if (!s || s->busy == busy) return;
+  s->busy = busy;
+  if (busy) app_lifecycle_busy_inc();
+  else app_lifecycle_busy_dec();
+}
+
+static void prv_try_tx(MicaChatSession *s);
+
 static void prv_tx_retry_cb(void *ctx) {
   MicaChatSession *s = (MicaChatSession *)ctx;
   if (!s) return;
@@ -118,7 +128,7 @@ static void prv_try_tx(MicaChatSession *s) {
     s->tx_timer = app_timer_register(CHAT_TX_RETRY_MS, prv_tx_retry_cb, s);
   } else {
     s->has_pending_out = false;
-    s->busy = false;
+    prv_set_busy(s, false);
     prv_push_item(s, ChatItemStatus, "! BT send failed");
     prv_notify(s);
   }
@@ -147,6 +157,7 @@ static void prv_parse_clarify(MicaChatSession *s, const char *data, const char *
 static void prv_on_inbox(DictionaryIterator *iter, void *context) {
   MicaChatSession *s = (MicaChatSession *)context;
   if (!s) return;
+  app_lifecycle_activity();
 
   char str_buf[256];
   bus_read_str(iter, MESSAGE_KEY_CHAT_THREAD_ID, s->thread_id, sizeof(s->thread_id));
@@ -186,7 +197,7 @@ static void prv_on_inbox(DictionaryIterator *iter, void *context) {
   uint32_t done_flag = 0;
   if (bus_read_u32(iter, MESSAGE_KEY_CHAT_DONE, &done_flag)) {
     bool was_busy = s->busy;
-    s->busy = false;
+    prv_set_busy(s, false);
     if (was_busy && s->query_started_at > 0 && (time(NULL) - s->query_started_at) >= 5) {
       vibe_play_haptic();
     }
@@ -205,6 +216,7 @@ MicaChatSession *chat_session_create(MicaChatUpdatedCb on_updated, void *ctx) {
 
 void chat_session_destroy(MicaChatSession *s) {
   if (!s) return;
+  prv_set_busy(s, false);
   if (s->tx_timer) {
     app_timer_cancel(s->tx_timer);
     s->tx_timer = NULL;
@@ -224,7 +236,7 @@ void chat_session_send_prompt(MicaChatSession *s, const char *prompt) {
   s->pending_is_clarify = false;
   s->has_pending_out = true;
   s->tx_retries = 0;
-  s->busy = true;
+  prv_set_busy(s, true);
   s->query_started_at = time(NULL);
   prv_push_item(s, ChatItemUser, prompt);
   prv_notify(s);
@@ -272,7 +284,7 @@ void chat_session_answer_clarify(MicaChatSession *s, uint8_t option_index) {
   s->pending_is_clarify = true;
   s->has_pending_out = true;
   s->tx_retries = 0;
-  s->busy = true;
+  prv_set_busy(s, true);
   s->query_started_at = time(NULL);
   prv_push_item(s, ChatItemUser, ans);
   prv_notify(s);

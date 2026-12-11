@@ -10,6 +10,7 @@
 #include "../core/fonts.h"
 #include "../core/protocol.h"
 #include "../core/settings.h"
+#include "../service/app_lifecycle.h"
 #include "../service/schedule_service.h"
 
 #define LIST_HEADER_H 28
@@ -276,6 +277,19 @@ static void prv_tick(struct tm *t, TimeUnits units, void *ctx) {
   }
 }
 
+static void prv_back_click(ClickRecognizerRef rec, void *ctx) {
+  (void)rec; (void)ctx;
+  app_lifecycle_activity();
+  window_stack_pop(true);
+}
+
+static void prv_clicks(void *ctx) {
+  ListWin *lw = (ListWin *)ctx;
+  app_lifecycle_subscribe_buttons();
+  window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
+  menu_layer_set_click_config_onto_window(lw->menu_layer, lw->window);
+}
+
 static void prv_load(Window *window) {
   ListWin *lw = (ListWin *)window_get_user_data(window);
   Layer *root = window_get_root_layer(window);
@@ -298,7 +312,7 @@ static void prv_load(Window *window) {
     .select_click = prv_select_click,
     .select_long_click = prv_select_long,
   });
-  menu_layer_set_click_config_onto_window(lw->menu_layer, window);
+  window_set_click_config_provider_with_context(lw->window, prv_clicks, lw);
   layer_add_child(root, menu_layer_get_layer(lw->menu_layer));
 
   TimeUnits unit = (lw->kind == MICA_SCHED_KIND_TIMER) ? SECOND_UNIT : MINUTE_UNIT;
@@ -323,6 +337,7 @@ static void prv_unload(Window *window) {
 }
 
 void list_window_push(uint8_t sched_kind) {
+  app_lifecycle_activity();
   ListWin *lw = (ListWin *)calloc(1, sizeof(ListWin));
   if (!lw) return;
   lw->kind = sched_kind;
