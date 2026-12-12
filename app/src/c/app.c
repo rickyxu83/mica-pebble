@@ -65,7 +65,7 @@ static void prv_on_phone_prompt(DictionaryIterator *iter, void *ctx) {
 }
 
 static void prv_init(void) {
-  MICA_LOG_I(APP_TAG, "Mica v0.4.10 init");
+  MICA_LOG_I(APP_TAG, "Mica v0.4.11 init");
   bus_init();
   settings_init();
   app_touch_navigation_enable(true);
@@ -131,7 +131,7 @@ static void prv_deinit(void) {
     exit_reason_set(APP_EXIT_ACTION_PERFORMED_SUCCESSFULLY);
     MICA_LOG_I(APP_TAG, "exit reason set: performed successfully");
   }
-  MICA_LOG_I(APP_TAG, "Mica v0.4.10 deinit");
+  MICA_LOG_I(APP_TAG, "Mica v0.4.11 deinit");
 }
 
 int main(void) {

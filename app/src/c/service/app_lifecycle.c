@@ -91,11 +91,10 @@ void app_lifecycle_deinit(void) {
 }
 
 void app_lifecycle_back_pressed(void) {
+  // Back short/long press both reach this handler on release. Do not set an
+  // exit reason here, otherwise ordinary short Back would also be forced to the
+  // watchface instead of returning to its previous location.
   app_lifecycle_activity();
-  // v0.4.10 policy: every Back-initiated exit is an intentional successful
-  // action. The flag has no effect while a short Back merely pops one window;
-  // it only applies when the app actually exits (including long Back).
-  s_return_watchface = true;
 }
 
 bool app_lifecycle_return_watchface(void) {

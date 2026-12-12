@@ -146,7 +146,7 @@ static void prv_open_device_status(void) {
   char buf[220];
   if (zh) {
     snprintf(buf, sizeof(buf),
-        "版本: Mica v0.4.10\n蓝牙: %s\n电量: %u%%\nSTT: %s\n编码: %s\n空闲堆: %lu B",
+        "版本: Mica v0.4.11\n蓝牙: %s\n电量: %u%%\nSTT: %s\n编码: %s\n空闲堆: %lu B",
         bt ? "已连接" : "未连接",
         (unsigned)bat.charge_percent,
         settings_is_stt_ready() ? "手表直录" : "系统听写",
@@ -154,7 +154,7 @@ static void prv_open_device_status(void) {
         (unsigned long)free_heap);
   } else {
     snprintf(buf, sizeof(buf),
-        "Ver: Mica v0.4.10\nBT: %s\nBat: %u%%\nSTT: %s\nCodec: %s\nHeap: %lu B",
+        "Ver: Mica v0.4.11\nBT: %s\nBat: %u%%\nSTT: %s\nCodec: %s\nHeap: %lu B",
         bt ? "Connected" : "Offline",
         (unsigned)bat.charge_percent,
         settings_is_stt_ready() ? "Watch Mic" : "Dictation",
@@ -167,8 +167,8 @@ static void prv_open_device_status(void) {
 static void prv_open_about(void) {
   bool zh = settings_is_zh();
   prv_push_info(zh ? "关于 Mica" : "ABOUT MICA",
-      zh ? "Mica v0.4.10 (Emery)\n纯原创语音助手\n支持多 AI / 抗混叠 STT\n离线闹钟·计时·提醒"
-         : "Mica v0.4.10 (Emery)\nClean-slate voice assistant\nMulti-LLM & Anti-aliased STT\nOffline Alarms/Timers/Reminders");
+      zh ? "Mica v0.4.11 (Emery)\n纯原创语音助手\n支持多 AI / 抗混叠 STT\n离线闹钟·计时·提醒"
+         : "Mica v0.4.11 (Emery)\nClean-slate voice assistant\nMulti-LLM & Anti-aliased STT\nOffline Alarms/Timers/Reminders");
 }
 
 static void prv_hdr_draw(Layer *layer, GContext *ctx) {
@@ -234,22 +234,16 @@ static void prv_select(MenuLayer *ml, MenuIndex *idx, void *ctx) {
   }
 }
 
-static void prv_back_click(ClickRecognizerRef rec, void *ctx) {
-  (void)rec; (void)ctx;
-  app_lifecycle_back_pressed();
-  window_stack_pop(true);
-}
-
 static void prv_info_clicks(void *ctx) {
   (void)ctx;
   app_lifecycle_subscribe_buttons();
-  window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
 }
 
 static void prv_menu_clicks(void *ctx) {
   MenuWin *mw = (MenuWin *)ctx;
   app_lifecycle_subscribe_buttons();
-  window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
+  // Keep MenuLayer's native Back navigation; adding another Back recognizer in
+  // this combined provider both overrides it and trips the firmware assertion.
   menu_layer_set_click_config_onto_window(mw->menu_layer, mw->window);
 }
 

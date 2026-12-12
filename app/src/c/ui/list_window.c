@@ -277,16 +277,9 @@ static void prv_tick(struct tm *t, TimeUnits units, void *ctx) {
   }
 }
 
-static void prv_back_click(ClickRecognizerRef rec, void *ctx) {
-  (void)rec; (void)ctx;
-  app_lifecycle_back_pressed();
-  window_stack_pop(true);
-}
-
 static void prv_clicks(void *ctx) {
   ListWin *lw = (ListWin *)ctx;
   app_lifecycle_subscribe_buttons();
-  window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
   menu_layer_set_click_config_onto_window(lw->menu_layer, lw->window);
 }
 
