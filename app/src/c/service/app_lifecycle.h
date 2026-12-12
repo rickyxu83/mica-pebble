@@ -17,8 +17,8 @@ bool app_lifecycle_is_busy(void);
 // this is also used by the idle timeout.
 void app_lifecycle_exit(void);
 
-// Called by every short Back recognizer. Back short/long press cannot be
-// distinguished here, so this only records activity and never forces exit reason.
+// Every Back release marks an intentional successful exit. It only affects
+// actual app exit; short Back window-by-window navigation is otherwise intact.
 void app_lifecycle_back_pressed(void);
 bool app_lifecycle_return_watchface(void);
 

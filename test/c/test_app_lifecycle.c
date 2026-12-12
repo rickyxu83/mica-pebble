@@ -159,15 +159,15 @@ static void test_off_config_and_live_setting_change(void) {
 
 static void test_back_intent_distinguishes_short_and_native_long(void) {
   reset_sim();
-  assert(!app_lifecycle_return_watchface()); // Ordinary short Back never marks it.
+  assert(!app_lifecycle_return_watchface()); // No Back yet: no deliberate exit flag.
   app_lifecycle_back_pressed();
-  assert(!app_lifecycle_return_watchface()); // Back release cannot prove a long press.
+  assert(app_lifecycle_return_watchface()); // Back exit is intentional by policy.
   app_lifecycle_deinit();
   assert(!s_timers[0].active && !s_timers[1].active);
 
   reset_sim();
   app_lifecycle_activity();
-  assert(!app_lifecycle_return_watchface()); // Other activity cannot fake long Back.
+  assert(!app_lifecycle_return_watchface()); // Other activity cannot fake Back.
   app_lifecycle_exit();
   assert(app_lifecycle_return_watchface());
 }
