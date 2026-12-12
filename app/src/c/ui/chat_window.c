@@ -543,7 +543,7 @@ static void prv_select_long(ClickRecognizerRef rec, void *ctx) {
 
 static void prv_back_click(ClickRecognizerRef rec, void *ctx) {
   (void)rec; (void)ctx;
-  app_lifecycle_activity();
+  app_lifecycle_back_pressed();
   if (voice_engine_state() != VoiceStateIdle) {
     voice_engine_cancel(true);
     return;
@@ -571,6 +571,7 @@ static void prv_tick(struct tm *t, TimeUnits units, void *ctx) {
 }
 
 static void prv_appear(Window *window) {
+  app_lifecycle_activity();
   ChatWin *cw = (ChatWin *)window_get_user_data(window);
   MicaVoiceObserver obs = {
     .on_state_changed = prv_v_state,

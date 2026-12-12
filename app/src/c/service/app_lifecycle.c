@@ -13,6 +13,7 @@ static AppTimer *s_timer = NULL;
 static uint64_t s_last_activity_ms = 0;
 static uint8_t s_busy_count = 0;
 static bool s_exiting = false;
+static bool s_return_watchface = false;
 
 static uint64_t prv_now_ms(void) {
   time_t s;
@@ -60,6 +61,7 @@ bool app_lifecycle_is_busy(void) {
 void app_lifecycle_exit(void) {
   if (s_exiting) return;
   s_exiting = true;
+  s_return_watchface = true;
   if (s_timer) {
     app_timer_cancel(s_timer);
     s_timer = NULL;
@@ -73,6 +75,7 @@ void app_lifecycle_exit(void) {
 
 void app_lifecycle_init(void) {
   s_exiting = false;
+  s_return_watchface = false;
   s_busy_count = 0;
   app_lifecycle_activity();
   s_timer = app_timer_register(LIFE_TICK_MS, prv_tick, NULL);
@@ -85,6 +88,17 @@ void app_lifecycle_deinit(void) {
   }
   s_exiting = true;
   s_busy_count = 0;
+}
+
+void app_lifecycle_back_pressed(void) {
+  // Back short/long press both reach this handler on release. Do not set an
+  // exit reason here, otherwise ordinary short Back would also be forced to the
+  // watchface instead of returning to its previous location.
+  app_lifecycle_activity();
+}
+
+bool app_lifecycle_return_watchface(void) {
+  return s_return_watchface;
 }
 
 static void prv_button_activity(ClickRecognizerRef recognizer, void *ctx) {

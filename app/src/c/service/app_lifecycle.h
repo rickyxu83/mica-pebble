@@ -17,6 +17,11 @@ bool app_lifecycle_is_busy(void);
 // this is also used by the idle timeout.
 void app_lifecycle_exit(void);
 
+// Called by every short Back recognizer. Back short/long press cannot be
+// distinguished here, so this only records activity and never forces exit reason.
+void app_lifecycle_back_pressed(void);
+bool app_lifecycle_return_watchface(void);
+
 // Raw UP/DOWN/SELECT coexist with normal window click recognizers. Pebble does
 // not allow raw/long Back overrides; Back's existing short-click handlers call
 // app_lifecycle_activity(), while native long-Back performs the system exit.

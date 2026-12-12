@@ -123,8 +123,12 @@ static void prv_snooze_click(ClickRecognizerRef rec, void *ctx) {
 }
 
 static void prv_dismiss_click(ClickRecognizerRef rec, void *ctx) {
-  (void)rec; (void)ctx;
-  app_lifecycle_activity();
+  (void)ctx;
+  if (click_recognizer_get_button_id(rec) == BUTTON_ID_BACK) {
+    app_lifecycle_back_pressed();
+  } else {
+    app_lifecycle_activity();
+  }
   window_stack_pop(true);
 }
 
@@ -135,6 +139,11 @@ static void prv_clicks(void *ctx) {
   window_single_click_subscribe(BUTTON_ID_SELECT, prv_dismiss_click);
   window_single_click_subscribe(BUTTON_ID_BACK, prv_dismiss_click);
   app_lifecycle_subscribe_buttons();
+}
+
+static void prv_window_activity(Window *window) {
+  (void)window;
+  app_lifecycle_activity();
 }
 
 static void prv_load(Window *window) {
@@ -175,6 +184,7 @@ void ring_window_push(const MicaScheduleItem *item) {
   rw->window = window_create();
   window_set_user_data(rw->window, rw);
   window_set_window_handlers(rw->window, (WindowHandlers) {
+    .appear = prv_window_activity,
     .load = prv_load,
     .unload = prv_unload,
   });

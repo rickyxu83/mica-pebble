@@ -128,7 +128,7 @@ static void prv_idle_fired(void *ctx) {
   bool is_top = hw->window && (window_stack_get_top_window() == hw->window);
   if (settings_idle_exit_delay_ms(settings_get()->idle_exit_sec, is_top,
           voice_engine_state() == VoiceStateIdle, settings_is_config_open()) > 0) {
-    window_stack_pop_all(false);
+    app_lifecycle_exit();
   }
 }
 
@@ -556,7 +556,7 @@ static void prv_select_long(ClickRecognizerRef rec, void *ctx) {
 static void prv_back_click(ClickRecognizerRef rec, void *ctx) {
   (void)rec;
   (void)ctx;
-  app_lifecycle_activity();
+  app_lifecycle_back_pressed();
   if (voice_engine_state() != VoiceStateIdle) {
     voice_engine_cancel(true);
     return;
@@ -575,6 +575,7 @@ static void prv_click_config(void *ctx) {
 }
 
 static void prv_window_appear(Window *window) {
+  app_lifecycle_activity();
   HomeWindow *hw = (HomeWindow *)window_get_user_data(window);
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);

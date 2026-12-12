@@ -132,9 +132,9 @@ function boot() {
     location.update();
     transport.init();
     transport.onMessage(handleInbox);
-    diagnostics.record('app_start', 'v0.4.8 purged=' + purged);
+    diagnostics.record('app_start', 'v0.4.9 purged=' + purged);
     syncWatchConfig(false);
-    console.log('Mica v0.4.8 PKJS ready (purged=' + purged + ')');
+    console.log('Mica v0.4.9 PKJS ready (purged=' + purged + ')');
 }
 
 if (typeof Pebble !== 'undefined') {

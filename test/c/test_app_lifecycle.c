@@ -18,7 +18,7 @@ static uint32_t s_pop_all_count;
 static uint32_t s_voice_cancel_count;
 
 struct AppTimer { bool active; uint64_t fire_ms; AppTimerCallback cb; void *ctx; };
-static struct AppTimer s_timer;
+static struct AppTimer s_timers[2];
 
 void app_log(uint8_t level, const char *file, int line, const char *fmt, ...) {
   (void)level; (void)file; (void)line; (void)fmt;
@@ -28,33 +28,50 @@ void time_ms(time_t *tloc, uint16_t *out_ms) {
   if (out_ms) *out_ms = (uint16_t)(s_now_ms % 1000ULL);
 }
 AppTimer *app_timer_register(uint32_t timeout_ms, AppTimerCallback callback, void *ctx) {
-  assert(timeout_ms == 1000);
-  assert(!s_timer.active);
-  s_timer.active = true;
-  s_timer.fire_ms = s_now_ms + timeout_ms;
-  s_timer.cb = callback;
-  s_timer.ctx = ctx;
-  return &s_timer;
+  assert(timeout_ms == 1000 || timeout_ms == 350 || timeout_ms == 100);
+  for (int i = 0; i < 2; ++i) {
+    if (!s_timers[i].active) {
+      s_timers[i].active = true;
+      s_timers[i].fire_ms = s_now_ms + timeout_ms;
+      s_timers[i].cb = callback;
+      s_timers[i].ctx = ctx;
+      return &s_timers[i];
+    }
+  }
+  assert(false && "timer pool exhausted");
+  return NULL;
 }
 void app_timer_cancel(AppTimer *timer) {
-  assert(timer == &s_timer);
-  s_timer.active = false;
-  s_timer.cb = NULL;
+  assert(timer == &s_timers[0] || timer == &s_timers[1]);
+  timer->active = false;
+  timer->cb = NULL;
+  timer->ctx = NULL;
 }
 static void advance(uint32_t ms) {
   uint64_t target = s_now_ms + ms;
-  while (s_timer.active && s_timer.fire_ms <= target) {
-    s_now_ms = s_timer.fire_ms;
-    AppTimerCallback cb = s_timer.cb;
-    s_timer.active = false;
-    s_timer.cb = NULL;
-    cb(s_timer.ctx);
+  while (true) {
+    int best = -1;
+    for (int i = 0; i < 2; ++i) {
+      if (s_timers[i].active && s_timers[i].fire_ms <= target &&
+          (best < 0 || s_timers[i].fire_ms < s_timers[best].fire_ms)) {
+        best = i;
+      }
+    }
+    if (best < 0) break;
+    s_now_ms = s_timers[best].fire_ms;
+    AppTimerCallback cb = s_timers[best].cb;
+    void *ctx = s_timers[best].ctx;
+    s_timers[best].active = false;
+    s_timers[best].cb = NULL;
+    s_timers[best].ctx = NULL;
+    cb(ctx);
   }
   s_now_ms = target;
 }
 void window_raw_click_subscribe(ButtonId id, ClickHandler down, ClickHandler up, void *ctx) {
   (void)id; (void)down; (void)up; (void)ctx;
 }
+Window *window_stack_get_top_window(void) { return NULL; }
 void window_stack_pop_all(bool animated) { (void)animated; s_pop_all_count++; }
 
 const MicaSettings *settings_get(void) { return &s_settings; }
@@ -64,7 +81,7 @@ void voice_engine_cancel(bool notify_phone) { (void)notify_phone; s_voice_cancel
 
 static void reset_sim(void) {
   app_lifecycle_deinit();
-  memset(&s_timer, 0, sizeof(s_timer));
+  memset(s_timers, 0, sizeof(s_timers));
   memset(&s_settings, 0, sizeof(s_settings));
   s_now_ms = 100000;
   s_settings.idle_exit_sec = 30;
@@ -140,6 +157,21 @@ static void test_off_config_and_live_setting_change(void) {
   assert(s_pop_all_count == 1);
 }
 
+static void test_back_intent_distinguishes_short_and_native_long(void) {
+  reset_sim();
+  assert(!app_lifecycle_return_watchface()); // Ordinary short Back never marks it.
+  app_lifecycle_back_pressed();
+  assert(!app_lifecycle_return_watchface()); // Back release cannot prove a long press.
+  app_lifecycle_deinit();
+  assert(!s_timers[0].active && !s_timers[1].active);
+
+  reset_sim();
+  app_lifecycle_activity();
+  assert(!app_lifecycle_return_watchface()); // Other activity cannot fake long Back.
+  app_lifecycle_exit();
+  assert(app_lifecycle_return_watchface());
+}
+
 static void test_direct_exit_cleans_voice_and_is_idempotent(void) {
   reset_sim();
   s_voice_state = VoiceStateTranscribing;
@@ -154,7 +186,8 @@ int main(void) {
   test_timeout_and_activity_reset();
   test_busy_refcount_and_voice_are_excluded();
   test_off_config_and_live_setting_change();
+  test_back_intent_distinguishes_short_and_native_long();
   test_direct_exit_cleans_voice_and_is_idempotent();
-  printf("C app lifecycle tests passed (30s + activity reset + busy refcount + voice/config guards + off + live setting + exit cleanup)\n");
+  printf("C app lifecycle tests passed (30s + activity reset + busy refcount + voice/config guards + off + live setting + back intent + exit cleanup)\n");
   return 0;
 }

@@ -68,6 +68,11 @@ static void prv_info_unload(Window *window) {
   free(iw);
 }
 
+static void prv_window_activity(Window *window) {
+  (void)window;
+  app_lifecycle_activity();
+}
+
 static InfoWin *prv_push_info(const char *title, const char *body) {
   app_lifecycle_activity();
   InfoWin *iw = (InfoWin *)calloc(1, sizeof(InfoWin));
@@ -77,7 +82,10 @@ static InfoWin *prv_push_info(const char *title, const char *body) {
   snprintf(iw->body, sizeof(iw->body), "%s", body);
   iw->window = window_create();
   window_set_user_data(iw->window, iw);
-  window_set_window_handlers(iw->window, (WindowHandlers) { .unload = prv_info_unload });
+  window_set_window_handlers(iw->window, (WindowHandlers) {
+    .appear = prv_window_activity,
+    .unload = prv_info_unload
+  });
   window_set_click_config_provider_with_context(iw->window, prv_info_clicks, iw);
   Layer *root = window_get_root_layer(iw->window);
   iw->layer = layer_create(layer_get_bounds(root));
@@ -138,7 +146,7 @@ static void prv_open_device_status(void) {
   char buf[220];
   if (zh) {
     snprintf(buf, sizeof(buf),
-        "版本: Mica v0.4.8\n蓝牙: %s\n电量: %u%%\nSTT: %s\n编码: %s\n空闲堆: %lu B",
+        "版本: Mica v0.4.9\n蓝牙: %s\n电量: %u%%\nSTT: %s\n编码: %s\n空闲堆: %lu B",
         bt ? "已连接" : "未连接",
         (unsigned)bat.charge_percent,
         settings_is_stt_ready() ? "手表直录" : "系统听写",
@@ -146,7 +154,7 @@ static void prv_open_device_status(void) {
         (unsigned long)free_heap);
   } else {
     snprintf(buf, sizeof(buf),
-        "Ver: Mica v0.4.8\nBT: %s\nBat: %u%%\nSTT: %s\nCodec: %s\nHeap: %lu B",
+        "Ver: Mica v0.4.9\nBT: %s\nBat: %u%%\nSTT: %s\nCodec: %s\nHeap: %lu B",
         bt ? "Connected" : "Offline",
         (unsigned)bat.charge_percent,
         settings_is_stt_ready() ? "Watch Mic" : "Dictation",
@@ -159,8 +167,8 @@ static void prv_open_device_status(void) {
 static void prv_open_about(void) {
   bool zh = settings_is_zh();
   prv_push_info(zh ? "关于 Mica" : "ABOUT MICA",
-      zh ? "Mica v0.4.8 (Emery)\n纯原创语音助手\n支持多 AI / 抗混叠 STT\n离线闹钟·计时·提醒"
-         : "Mica v0.4.8 (Emery)\nClean-slate voice assistant\nMulti-LLM & Anti-aliased STT\nOffline Alarms/Timers/Reminders");
+      zh ? "Mica v0.4.9 (Emery)\n纯原创语音助手\n支持多 AI / 抗混叠 STT\n离线闹钟·计时·提醒"
+         : "Mica v0.4.9 (Emery)\nClean-slate voice assistant\nMulti-LLM & Anti-aliased STT\nOffline Alarms/Timers/Reminders");
 }
 
 static void prv_hdr_draw(Layer *layer, GContext *ctx) {
@@ -228,7 +236,7 @@ static void prv_select(MenuLayer *ml, MenuIndex *idx, void *ctx) {
 
 static void prv_back_click(ClickRecognizerRef rec, void *ctx) {
   (void)rec; (void)ctx;
-  app_lifecycle_activity();
+  app_lifecycle_back_pressed();
   window_stack_pop(true);
 }
 
@@ -282,6 +290,7 @@ void menu_window_push(MicaMenuBriefHandler on_brief) {
   mw->window = window_create();
   window_set_user_data(mw->window, mw);
   window_set_window_handlers(mw->window, (WindowHandlers) {
+    .appear = prv_window_activity,
     .load = prv_load,
     .unload = prv_unload,
   });
